@@ -65,3 +65,5 @@ python -m pytest -q -m "not production"
 ## Лицензия
 
 MIT — см. [LICENSE](LICENSE).
+
+**Сделано [ssrjkk](https://github.com/ssrjkk).**
