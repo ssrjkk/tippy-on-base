@@ -34,6 +34,7 @@ const ASSET = /\.(?:css|js|mjs|png|jpe?g|gif|svg|ico|webp|avif|woff2?|ttf|otf|ma
 // a gate compares the two, because a promise about an outage is only useful if
 // the outage keeps it.
 const UPSTREAM_DEADLINE_MS = 15000;
+const PUBLIC_BOT_USERNAME = 'tippy_on_base_bot';
 
 // The four ways this edge can end up painting the card, and the one sentence each
 // says to the visitor. `docs/CLOUDFLARE.md` gives every one of these words its own
@@ -136,7 +137,7 @@ const MAINTENANCE = (reason) => `<!doctype html>
     <p>Идёт обслуживание. Балансы, чаевые и позиции лежат в контракте и базе
     данных — ничего не потеряется. Попробуйте через несколько минут.</p>
     <div class="actions">
-      <a class="btn btn-primary" href="https://t.me/TippyOnBaseBot">Бот в Telegram</a>
+      <a class="btn btn-primary" href="https://t.me/${PUBLIC_BOT_USERNAME}">Бот в Telegram</a>
       <a class="btn btn-ghost" href="https://github.com/ssrjkk/tippy-on-base">Исходный код</a>
     </div>
     <div class="hint" data-reason="${reason}">${OUTAGE_REASONS[reason]}<br>503 · автоповтор через 5 минут</div>
@@ -227,7 +228,12 @@ function previewDocument(body) {
   // `no-store` because the document is a snapshot of a build, not a cached page, and
   // `x-tippy-demo-mode` because a visitor who is being shown the bundle instead of
   // the application is owed a way to tell — including from `curl -I`.
-  return new Response(body, {
+  // Preview has no origin session. Render it as anonymous, with the same
+  // public bot link as the maintenance card instead of template markers.
+  const html = body
+    .replaceAll('__BOT_USERNAME__', PUBLIC_BOT_USERNAME)
+    .replaceAll('__SIGNED_IN__', '0');
+  return new Response(html, {
     status: 200,
     headers: {
       'content-type': 'text/html; charset=utf-8',
