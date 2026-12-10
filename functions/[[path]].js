@@ -137,7 +137,7 @@ const MAINTENANCE = (reason) => `<!doctype html>
     <p>Идёт обслуживание. Балансы, чаевые и позиции лежат в контракте и базе
     данных — ничего не потеряется. Попробуйте через несколько минут.</p>
     <div class="actions">
-      <a class="btn btn-primary" href="https://t.me/${PUBLIC_BOT_USERNAME}">Бот в Telegram</a>
+      <a class="btn btn-primary" href="https://t.me/tippy_on_base_bot">Бот в Telegram</a>
       <a class="btn btn-ghost" href="https://github.com/ssrjkk/tippy-on-base">Исходный код</a>
     </div>
     <div class="hint" data-reason="${reason}">${OUTAGE_REASONS[reason]}<br>503 · автоповтор через 5 минут</div>
