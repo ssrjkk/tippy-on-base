@@ -9,7 +9,9 @@ signature, not an on-chain transfer.
 2. From the repository root, run `npm ci --prefix integrations/walletconnect`,
    then `npm run build --prefix integrations/walletconnect`. The bundle and
    license notices appear in `web/static`; include them in the origin build
-   and, if used, Cloudflare Pages upload. Do not commit generated files.
+   and, if used, Cloudflare Pages upload. The edge serves only the two exact
+   notice paths from the bundle; other text routes still go to the origin.
+   Do not commit generated files.
 3. Set the public project ID on the server. Set `EXPECTED_CHAIN_ID=84532`
    for a Base Sepolia staging instance. The configuration binds to the server’s
    selected chain, and the adapter refuses a pairing on another chain.

@@ -213,6 +213,13 @@ jobs:
           python-version: "3.12"
       - name: Install dependencies
         run: pip install -r requirements-dev.txt
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24"
+      - name: Build optional WalletConnect assets for the static package tests
+        run: |
+          npm ci --ignore-scripts --prefix integrations/walletconnect
+          npm run build --prefix integrations/walletconnect
       - name: Install solc 0.8.24 (EVM contract tests)
         run: python -c "import solcx; solcx.install_solc('0.8.24')"
       - name: Vendor contract dependencies (OZ/prb-math for EVM tests)

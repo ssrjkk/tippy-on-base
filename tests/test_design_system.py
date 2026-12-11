@@ -98,6 +98,14 @@ def read(name: str) -> str:
     return (STATIC / name).read_text(encoding="utf-8-sig")
 
 
+def authored_markup(name: str) -> str:
+    """Check our adapter, not third-party code concatenated by esbuild."""
+    if name == "walletconnect.bundle.js":
+        adapter = ROOT / "integrations" / "walletconnect" / "adapter.mjs"
+        return adapter.read_text(encoding="utf-8")
+    return read(name)
+
+
 CSS = read("style.css")
 APP_HTML = read("app.html")
 
@@ -1395,7 +1403,7 @@ def test_every_corner_is_a_token_a_zero_or_a_circle():
 
 
 def test_nothing_hides_itself_with_style_display():
-    hits = [name for name in (*PAGES, *SCRIPTS) if ".style.display" in read(name)]
+    hits = [name for name in (*PAGES, *SCRIPTS) if ".style.display" in authored_markup(name)]
     assert not hits, f"{hits} toggle style.display — use the `hidden` attribute"
 
 
@@ -1490,7 +1498,7 @@ def test_every_inline_svg_has_a_view_box_or_is_a_sprite_sheet():
     never drawn, only referenced by <use>."""
     offenders = []
     for name in (*PAGES, *SCRIPTS):
-        for tag in re.findall(r"<svg\b[^>]*>", read(name), re.S):
+        for tag in re.findall(r"<svg\b[^>]*>", authored_markup(name), re.S):
             if "viewBox" in tag or "sprite" in tag:
                 continue
             offenders.append((name, tag[:90]))
@@ -3732,13 +3740,18 @@ def header_blocks(text: str | None = None) -> dict[str, dict[str, str]]:
     return blocks
 
 
+WALLETCONNECT_NOTICES = {"walletconnect-license.txt", "walletconnect.bundle.js.LEGAL.txt"}
+
+
 def bundle_asset_suffixes() -> set[str]:
     """Every extension the edge can answer as a file: what the bundle directory
     holds, minus the templates and Markdown the mount refuses and minus plumbing
     that carries no suffix. The directory is the subject set, so a new file type
-    joins this law by being added, not by being named here."""
+    joins this law by being added, not by being named here. The two optional
+    WalletConnect notices use exact routes and are not an extension class."""
     return {p.suffix.lower() for p in STATIC.rglob("*")
-            if p.is_file() and p.suffix and not p.name.endswith((".html", ".md"))}
+            if p.is_file() and p.suffix and not p.name.endswith((".html", ".md"))
+            and p.relative_to(STATIC).as_posix() not in WALLETCONNECT_NOTICES}
 
 
 def suffixes_covered_by(pattern: str, root: Path | None = None) -> set[str]:
@@ -3871,6 +3884,17 @@ def test_the_edge_routes_every_class_of_file_the_bundle_ships():
     assert not unrouted, (
         f"the bundle ships {unrouted} but the edge does not treat them as assets, so each is "
         "proxied to the origin and replaced by the maintenance card when it is down")
+    exact_notices = re.search(r"const NOTICE_PATHS = new Set\(\[([^\]]*)\]\);", source)
+    assert exact_notices, "the edge must name the optional licence files explicitly"
+    assert set(re.findall(r"'(/[^']+)'", exact_notices.group(1))) == {
+        f"/{name}" for name in WALLETCONNECT_NOTICES
+    }
+    assert "ASSET.test(pathname) || NOTICE_PATHS.has(pathname)" in source
+    present = set(name for name in WALLETCONNECT_NOTICES if (STATIC / name).is_file())
+    bundle = STATIC / "walletconnect.bundle.js"
+    if present or bundle.is_file():
+        assert present == WALLETCONNECT_NOTICES and bundle.stat().st_size > 0
+        assert all((STATIC / name).stat().st_size > 0 for name in present)
     for proxied in (".html", ".md", ".txt", ".json", ".yaml", ".yml"):
         assert not asset.search(f"x{proxied}"), (
             f"{proxied} is answered from the bundle, where a missing path is index.html")
