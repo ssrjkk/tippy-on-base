@@ -38,10 +38,11 @@ jobs:
           python-version: '3.12'
           cache: 'pip'
 
-      - name: Verify live edge and backend readiness
+      - name: Verify live edge and run production validation
         if: github.event_name != 'workflow_dispatch' || github.event.inputs.expect_down != 'true'
         env:
           PROD_URL: https://tippy-egi.pages.dev
+          PYTEST_ADDOPTS: "-v --tb=short"
         run: |
           python - <<'PY'
           import http.client
@@ -106,19 +107,10 @@ jobs:
               raise SystemExit("Tippy production readiness preflight failed")
           PY
 
-      - name: Install dependencies
-        if: github.event_name != 'workflow_dispatch' || github.event.inputs.expect_down != 'true'
-        run: |
           python -m pip install --upgrade pip
           pip install -r requirements-dev.txt
           pip install pytest-playwright
           playwright install chromium
-
-      - name: Run Production Validation Tests
-        if: github.event_name != 'workflow_dispatch' || github.event.inputs.expect_down != 'true'
-        env:
-          PYTEST_ADDOPTS: "-v --tb=short"
-        run: |
           pytest tests/test_production_health.py tests/test_production_design.py -m production
 
       - name: Note the suppressed run
