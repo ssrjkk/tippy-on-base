@@ -474,7 +474,7 @@ input,textarea{font-family:inherit;outline:none;color:inherit}
   <main class="content" id="contentArea">
     <div class="boot-status" id="bootStatus">
       <span id="bootMessage" role="status" data-i18n="boot_loading">Connecting…</span>
-      <button type="button" class="btn btn-ghost btn-sm" id="bootRetry" data-act="retryBoot" data-i18n="retry" hidden>Retry</button>
+      <button type="button" class="btn btn-secondary btn-sm" id="bootRetry" data-act="retryBoot" data-i18n="retry" hidden>Retry</button>
     </div>
     <!-- TAB 0: Wallet -->
     <div class="tab-page active" id="tab0">
@@ -973,15 +973,25 @@ async function bootRequest(path, options = {}, json = false, timeout = 8000) {
   } finally { clearTimeout(timer); }
 }
 
+let bootKey = 'boot_loading';
+let bootCanRetry = false;
+
 function bootStatus(key, canRetry = false) {
+  bootKey = key;
+  bootCanRetry = canRetry;
+  renderBootStatus();
+}
+
+function renderBootStatus() {
   const box = document.getElementById('bootStatus');
   const msg = document.getElementById('bootMessage');
-  box.hidden = !key;
-  if (key) {
-    msg.dataset.i18n = key;
-    msg.textContent = t(key);
-    document.getElementById('bootRetry').hidden = !canRetry;
+  box.hidden = !bootKey;
+  if (bootKey) {
+    msg.dataset.i18n = bootKey;
+    msg.textContent = t(bootKey);
   }
+  if (bootCanRetry) document.getElementById('bootRetry').removeAttribute('hidden');
+  else document.getElementById('bootRetry').setAttribute('hidden', '');
 }
 
 async function probeDemoMode() {
@@ -1067,6 +1077,7 @@ async function loadState(boot = false) {
 
 function renderAll() {
   applyI18n();
+  renderBootStatus();
   renderBalance();
   renderHistory();
   renderMarkets();
