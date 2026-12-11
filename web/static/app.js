@@ -145,18 +145,18 @@ function demoPayload(path) {
   return {};
 }
 
-function paintDemoMode() {
+function paintTelemetry(label) {
   const el = $("telemetryMode");
   if (!el) return;
-  el.textContent = "DEMO DATA";
-  el.classList.add("is-demo");
+  el.textContent = DEMO_MODE ? "DEMO DATA" : label;
+  el.classList.toggle("is-demo", DEMO_MODE || label !== "LIVE");
 }
 
 async function fetchJson(path, options) {
   const response = await fetch(path, options);
   if (response.headers.get("x-tippy-demo-mode") === "true") {
     DEMO_MODE = true;
-    paintDemoMode();
+    paintTelemetry("DEMO DATA");
     return demoPayload(path);
   }
   if (!response.ok) {
@@ -497,13 +497,16 @@ const STAT_IDS = ["stat-volume", "stat-vol30", "stat-users", "stat-markets", "st
 async function loadStats() {
   try {
     const s = await fetchJson("/api/stats");
+    if (!Number.isSafeInteger(s?.users) || s.users < 0) throw new Error("Invalid stats payload");
     setCount($("stat-volume"), s.volume_usdc);
     setCount($("stat-vol30"), s.volume_30d_usdc);
     setCount($("stat-users"), s.users);
     setCount($("stat-markets"), s.open_markets);
     setCount($("stat-tx"), s.transactions);
     setCount($("stat-fees"), s.fees_usdc);
+    paintTelemetry("LIVE");
   } catch (e) {
+    paintTelemetry("API OFFLINE");
     // Shimmering forever reads as a slow load, not a failed one. Settle every
     // card on the dash so the grid still makes sense when the API is down.
     STAT_IDS.forEach((id) => setCount($(id), null));
@@ -876,10 +879,15 @@ function renderHeroSpot(markets) {
   const box = $("heroSpot");
   const body = $("hero-spot-body");
   if (!box || !body) return;
+  if (!markets) {
+    $("heroMarketState").textContent = "API OFFLINE";
+    body.innerHTML = '<div class="empty">Данные рынков сейчас недоступны. Это не значит, что открытых рынков нет.</div>';
+    return;
+  }
   const top = markets.reduce((best, m) => (m.liquidity_usdc > best.liquidity_usdc ? m : best), markets[0]);
   if (!top) {
     $("heroMarketState").textContent = (DEMO_MODE ? "DEMO · " : "") + "no market";
-    body.innerHTML = '<div class="empty">Открытых LMSR-рынков пока нет. Telegram и x402-режимы терминала доступны.</div>';
+    body.innerHTML = '<div class="empty">Открытых LMSR-рынков пока нет.</div>';
     return;
   }
   $("heroMarketState").textContent = (DEMO_MODE ? "DEMO · " : "") + statusWord(top);
@@ -904,6 +912,7 @@ function renderHeroSpot(markets) {
 async function loadPredictions() {
   try {
     const markets = await fetchJson("/api/predictions");
+    if (!Array.isArray(markets)) throw new Error("Invalid markets payload");
     predictions = markets;
     searchIndex.lmsr = markets;
     const el = $("predictions-list");
@@ -915,9 +924,10 @@ async function loadPredictions() {
     el.innerHTML = markets.map(predictionCard).join("");
     renderHeroSpot(markets);
   } catch (e) {
+    predictions = [];
     searchIndex.lmsr = [];
     $("predictions-list").innerHTML = '<div class="empty">Не удалось загрузить рынки</div>';
-    renderHeroSpot([]);
+    renderHeroSpot(null);
   }
 }
 
