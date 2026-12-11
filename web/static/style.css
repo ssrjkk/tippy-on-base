@@ -390,29 +390,14 @@ main { max-width: 1240px; margin: 0 auto; padding: 24px; }
   pointer-events: none; z-index: 0;
 }
 .hero > *:not(.hero-canvas) { position: relative; z-index: 1; }
-/* Decorative market signals over the static canvas, behind all hero content. */
+/* Cursor light, grid and wake share one layer under the content. */
 .hero > .hero-pointer {
-  position: absolute; inset: 0 auto auto 0; width: 1px; height: 1px;
-  z-index: 0; display: none; pointer-events: none; opacity: 0;
-  transform: translate3d(var(--signal-x, 0px), var(--signal-y, 0px), 0);
+  position: absolute; inset: 0;
+  z-index: 0; display: none; pointer-events: none;
 }
+.hero-pointer canvas { display: block; width: 100%; height: 100%; }
 @media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
-  .hero > .hero-pointer { display: block; transition: opacity 130ms var(--ease); }
-  .hero-pointer[data-active] { opacity: 1; }
-  .hero-pointer::before, .hero-pointer::after { content: ""; position: absolute; }
-  .hero-pointer::before {
-    width: 72px; height: 72px; inset: -36px auto auto -36px;
-    background: radial-gradient(circle, color-mix(in srgb, var(--accent) 13%, transparent), transparent 70%);
-  }
-  .hero-pointer::after {
-    width: 4px; height: 7px; inset: -4px auto auto -2px;
-    opacity: .25;
-    background: var(--accent);
-    box-shadow: -15px -12px 0 -1px var(--accent), 18px 6px 0 0 var(--accent), -32px 12px 0 -1px var(--accent),
-      35px -19px 0 -1px var(--accent), 52px 9px 0 -1px var(--accent), -49px -22px 0 -1px var(--accent),
-      8px 31px 0 -1px var(--accent), -13px 36px 0 -1px var(--accent), 57px -32px 0 -1px var(--accent);
-    transform: scale(var(--signal-flip, 1), 1);
-  }
+  .hero > .hero-pointer { display: block; }
 }
 .hero-copy { min-width: 0; }
 .hero h1 { animation: fadeUp 0.5s var(--ease) 0.05s both; }
