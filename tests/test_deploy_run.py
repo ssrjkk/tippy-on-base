@@ -11,6 +11,8 @@ The critical invariants:
 
 import asyncio
 
+import pytest
+
 from deploy import run as deploy_run
 
 
@@ -117,14 +119,22 @@ def test_signal_handlers_registered(monkeypatch):
 
     async def _run():
         loop = asyncio.get_running_loop()
-        monkeypatch.setattr(loop, "add_signal_handler", lambda sig, cb: registered.append(sig))
+        callbacks = {}
+
+        def _register(sig, cb):
+            registered.append(sig)
+            callbacks[sig] = cb
+
+        monkeypatch.setattr(loop, "add_signal_handler", _register)
 
         async def _fake_bot(stop):
             assert stop is not None and not stop.is_set()
+            await stop.wait()
 
         async def _fake_web(stop):
             assert stop is not None
-            return
+            callbacks[signal.SIGTERM]()
+            await stop.wait()
 
         monkeypatch.setattr(deploy_run, "_start_bot_polling", _fake_bot)
         monkeypatch.setattr(deploy_run, "_start_web_server", _fake_web)
@@ -147,3 +157,29 @@ def test_signal_handlers_registered(monkeypatch):
     asyncio.run(_run())
     assert signal.SIGTERM in registered
     assert signal.SIGINT in registered
+
+
+
+@pytest.mark.parametrize("failed", ["http", "telegram"])
+@pytest.mark.parametrize("crash", [False, True])
+def test_supervisor_stops_sibling_on_unexpected_exit(failed, crash):
+    async def run():
+        stop = asyncio.Event()
+        sibling_stopped = asyncio.Event()
+
+        async def broken():
+            if crash:
+                raise ValueError("service crashed")
+
+        async def sibling():
+            await stop.wait()
+            sibling_stopped.set()
+
+        services = {failed: broken(), ("telegram" if failed == "http" else "http"): sibling()}
+        with pytest.raises(RuntimeError, match=failed) as raised:
+            await asyncio.wait_for(deploy_run._supervise(stop, **services), timeout=1)
+        assert sibling_stopped.is_set()
+        if crash:
+            assert isinstance(raised.value.__cause__, ValueError)
+
+    asyncio.run(run())
