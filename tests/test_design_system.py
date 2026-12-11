@@ -3890,7 +3890,7 @@ def test_the_edge_routes_every_class_of_file_the_bundle_ships():
         f"/{name}" for name in WALLETCONNECT_NOTICES
     }
     assert "ASSET.test(pathname) || NOTICE_PATHS.has(pathname)" in source
-    present = set(name for name in WALLETCONNECT_NOTICES if (STATIC / name).is_file())
+    present = {name for name in WALLETCONNECT_NOTICES if (STATIC / name).is_file()}
     bundle = STATIC / "walletconnect.bundle.js"
     if present or bundle.is_file():
         assert present == WALLETCONNECT_NOTICES and bundle.stat().st_size > 0
