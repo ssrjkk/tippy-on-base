@@ -95,6 +95,8 @@ input,textarea{font-family:inherit;outline:none;color:inherit}
 .header-logo .base-mark svg text{fill:var(--on-accent);font-family:var(--font-ui);font-weight:700}
 .header-logo .dot{color:var(--accent-text)}
 .header-right{display:flex;align-items:center;gap:8px}
+.boot-status{margin:12px 0;display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:12px;border:1px solid var(--border);background:var(--card2);color:var(--text2)}
+.boot-status[hidden]{display:none}
 .app-terminal-strip{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:7px 16px;border-bottom:1px solid var(--border);background:var(--card2);color:var(--text3);font-family:var(--font-mono);font-size:var(--t-micro);font-variant-numeric:tabular-nums;letter-spacing:.09em;text-transform:uppercase}
 .app-terminal-strip b{color:var(--text);font-weight:600}
 .app-terminal-strip .live-dot{width:6px;height:6px;border-radius:50%;background:var(--success)}
@@ -470,6 +472,10 @@ input,textarea{font-family:inherit;outline:none;color:inherit}
 
   <!-- Content -->
   <main class="content" id="contentArea">
+    <div class="boot-status" id="bootStatus">
+      <span id="bootMessage" role="status" data-i18n="boot_loading">Connecting…</span>
+      <button type="button" class="btn btn-ghost btn-sm" id="bootRetry" data-act="retryBoot" data-i18n="retry" hidden>Retry</button>
+    </div>
     <!-- TAB 0: Wallet -->
     <div class="tab-page active" id="tab0">
       <div class="balance">
@@ -625,12 +631,12 @@ input,textarea{font-family:inherit;outline:none;color:inherit}
 
 <script>
 const I18N = {
-  ru: { wallet: "Кошелёк", balance: "Баланс", theme_toggle: "Переключить тему", nav_tabs: "Разделы приложения", market_detail: "Карточка рынка", deposit: "Пополнить", withdraw: "Вывести", markets: "Рынки", bets: "Ставки", more: "Ещё", send: "Отправить", buy: "Купить", create: "Создать", history: "История", top: "Топ", about: "О боте", lang: "Язык", question: "Вопрос", options: "Варианты", opt_1: "Вариант 1", opt_2: "Вариант 2", opt_3: "Вариант 3", opt_4: "Вариант 4", amount: "Сумма", username: "Никнейм", address: "Адрес", qr_alt: "QR-код адреса пополнения", copied: "Скопировано!", copy: "Копировать", fill_fields: "Заполни все поля", no_markets: "Рынков пока нет", no_bets: "Ставок пока нет", no_history: "История пуста", deposit_title: "Пополнение USDC", dep_network: "Сеть", dep_asset: "Актив", dep_confirmations: "Подтверждения", dep_contract: "Контракт USDC", dep_explorer: "Открыть в обозревателе", dep_shared: "Это общий депозитный адрес сервиса: не отправляй сюда ETH и другие токены — зачисляется только USDC на __CHAIN_NAME__", deposit_note: "Отправь USDC на этот адрес (сеть __CHAIN_NAME__)", linked: "Кошелёк привязан, депозиты автоматические", send_tip: "Отправить чаевые", create_market: "Создать рынок", create_bet: "Создать ставку", hours: "Дедлайн, часы (по умолчанию __DEFAULT_DEADLINE_HOURS__)", hours_cap: "Максимум {max} ч.", onchain: "Cally · ончейн-рынки", onchain_hint: "Торгуй в чате бота: /oc_buy {id} <вариант> <сумма>", your_shares: "Твои доли", you_won: "Ты выиграл! Забери выигрыш из контракта", oc_redeem_hint: "Забери выигрыш: /oc_redeem {id}", onchain_load_fail: "Рынок не загрузился", smart_wallet: "Смарт-кошелёк", smart_deployed: "Ончейн SmartAccount (без газа, спонсируется)", smart_not_deployed: "SmartAccount не развёрнут — пополните USDC для активации", smart_deposit_hint: "Пополните USDC на __CHAIN_NAME__ по этому адресу для безгазовой торговли", smart_enabled: "Безгазовая торговля ВКЛ", tip_cap: "Максимум за один перевод — {max} USDC", trade_bounds: "От {min} до {max} USDC за одну сделку", available: "Доступно", max: "Макс.", wd_hint: "__WITHDRAW_FEE_PCT__% комиссия, минимум __MIN_WITHDRAW_USDC__ USDC, не более __MAX_WITHDRAWS_PER_DAY__ в день", wd_confirm_title: "Подтверди вывод", wd_fee: "Комиссия", wd_total: "Будет списано", wd_after: "Баланс после", wd_check: "Проверь адрес — перевод необратим. Ничего не списано, пока ты не подтвердишь.", wd_confirm_btn: "Подтвердить", wd_cancel_btn: "Отменить", wd_queued: "Вывод поставлен в очередь — USDC придёт на адрес через минуту", wd_cancelled: "Вывод отменён — деньги остались на балансе", ai: "AI-ассистент", ai_placeholder: "Спроси о рынках…", ai_you: "Вы", ai_ai: "ИИ", ai_data_who: "Данные бота", ai_no_answer: "Ответ не найден", ai_hint: "Спроси про рынок, чаевые или кошелёк.", stats: "Статистика", stat_users: "Пользователи", stat_volume: "Объём", stat_tips: "Чаевые", about_text: "Чаевые, рынки предсказаний и ставки в USDC на Base.", tos: "Условия использования", pot: "Пот", traders: "Трейдеры", deadline: "Завершение", awaiting_note: "Ставки можно вернуть в боте", st_open: "открыт", st_awaiting: "ждёт решения", st_resolved: "завершён", st_cancelled: "отменён", add_option: "Добавить вариант", remove: "Удалить", kind_market: "Рынок", kind_bet: "Ставка", add_app: "Добавить в Base App", add_app_error: "Не удалось добавить", buy_ok: "Куплено за {amt} USDC", bet_ok: "Ставка принята: {amt} USDC", market_created: "Рынок создан", bet_created: "Ставка создана", network_error: "Сеть недоступна", pending_parameters: "Предыдущая операция не подтверждена. Повторите исходные параметры; новые не отправлены.", response_incomplete: "Ответ операции получен не полностью. Повторите исходный запрос.", load_error: "Не удалось загрузить", error_generic: "Ошибка", dup_request: "Такой запрос уже отправлен", connect_wallet: "Сначала подключи кошелёк", open_in_app: "Открой в Telegram или Base App — так видно твой баланс", auth_stale: "Сессия истекла — закрой и снова открой приложение из чата", back: "Назад", no_top: "Топ пуст", tip_recent: "Кому ты кидал", history_more: "Показаны последние операции — вся история в боте: /history" },
-  en: { wallet: "Wallet", balance: "Balance", theme_toggle: "Switch theme", nav_tabs: "App sections", market_detail: "Market detail", deposit: "Deposit", withdraw: "Withdraw", markets: "Markets", bets: "Bets", more: "More", send: "Send", buy: "Buy", create: "Create", history: "History", top: "Top", about: "About", lang: "Language", question: "Question", options: "Options", opt_1: "Option 1", opt_2: "Option 2", opt_3: "Option 3", opt_4: "Option 4", amount: "Amount", username: "Username", address: "Address", qr_alt: "Deposit address QR code", copied: "Copied!", copy: "Copy", fill_fields: "Fill all fields", no_markets: "No markets yet", no_bets: "No bets yet", no_history: "No history", deposit_title: "Deposit USDC", dep_network: "Network", dep_asset: "Asset", dep_confirmations: "Confirmations", dep_contract: "USDC contract", dep_explorer: "Open in explorer", dep_shared: "This is the service's shared deposit address: send only USDC on __CHAIN_NAME__ — ETH and other tokens cannot be credited", deposit_note: "Send USDC to this address (__CHAIN_NAME__ network)", linked: "Wallet linked, deposits are automatic", send_tip: "Send tip", create_market: "Create market", create_bet: "Create bet", hours: "Deadline, hours (default __DEFAULT_DEADLINE_HOURS__)", hours_cap: "Up to {max} h.", onchain: "Cally · on-chain", onchain_hint: "Trade in the bot chat: /oc_buy {id} <option> <amount>", your_shares: "Your shares", you_won: "You won! Claim from the contract", oc_redeem_hint: "Claim your winnings: /oc_redeem {id}", onchain_load_fail: "Failed to load market", smart_wallet: "Smart Wallet", smart_deployed: "On-chain SmartAccount (gasless, sponsored)", smart_not_deployed: "SmartAccount not deployed — deposit USDC to activate", smart_deposit_hint: "Deposit USDC on __CHAIN_NAME__ to this address to trade gasless", smart_enabled: "Gasless trading is ON", tip_cap: "Up to {max} USDC per tip", trade_bounds: "From {min} to {max} USDC per trade", available: "Available", max: "Max", wd_hint: "__WITHDRAW_FEE_PCT__% fee, min __MIN_WITHDRAW_USDC__ USDC, up to __MAX_WITHDRAWS_PER_DAY__ per day", wd_confirm_title: "Confirm the withdrawal", wd_fee: "Fee", wd_total: "Debited", wd_after: "Balance after", wd_check: "Check the address — the transfer is irreversible. Nothing is debited until you confirm.", wd_confirm_btn: "Confirm", wd_cancel_btn: "Cancel", wd_queued: "Withdrawal queued — USDC lands on your address in a minute", wd_cancelled: "Withdrawal cancelled — the funds stayed on your balance", ai: "AI Assistant", ai_placeholder: "Ask about markets...", ai_you: "You", ai_ai: "AI", ai_data_who: "Bot data", ai_no_answer: "No answer", ai_hint: "Ask about a market, a tip or your wallet.", stats: "Stats", stat_users: "Users", stat_volume: "Volume", stat_tips: "Tips", about_text: "Tips, prediction markets and pool bets in USDC on Base.", tos: "Terms of Service", pot: "Pot", traders: "Traders", deadline: "Closes", awaiting_note: "Stakes can be refunded in the bot", st_open: "open", st_awaiting: "awaiting resolution", st_resolved: "resolved", st_cancelled: "cancelled", add_option: "Add option", remove: "Remove", kind_market: "Market", kind_bet: "Bet", add_app: "Add to Base App", add_app_error: "Could not add the app", buy_ok: "Bought for {amt} USDC", bet_ok: "Bet placed: {amt} USDC", market_created: "Market created", bet_created: "Bet created", network_error: "Network error", pending_parameters: "The previous operation is unconfirmed. Retry its original parameters; new ones were not sent.", response_incomplete: "The operation response is incomplete. Retry the original request.", load_error: "Failed to load", error_generic: "Error", dup_request: "That request has already been sent", connect_wallet: "Connect the wallet first", open_in_app: "Open in Telegram or Base App to see your balance", auth_stale: "Session expired — close the app and reopen it from the chat", back: "Back", no_top: "No leaders yet", tip_recent: "People you tip", history_more: "Showing the latest entries — the full history is in the bot: /history" },
-  zh: { wallet: "钱包", balance: "余额", theme_toggle: "切换主题", nav_tabs: "应用分区", market_detail: "卡片市场", deposit: "充值", withdraw: "提现", markets: "市场", bets: "投注", more: "更多", send: "发送", buy: "买入", create: "创建", history: "历史", top: "排行", about: "关于", lang: "语言", question: "问题", options: "选项", opt_1: "选项1", opt_2: "选项2", opt_3: "选项3", opt_4: "选项4", amount: "金额", username: "用户名", address: "地址", qr_alt: "充值地址二维码", copied: "已复制！", copy: "复制", fill_fields: "请填写所有字段", no_markets: "暂无市场", no_bets: "暂无投注", no_history: "暂无记录", deposit_title: "充值 USDC", dep_network: "网络", dep_asset: "资产", dep_confirmations: "确认数", dep_contract: "USDC 合约", dep_explorer: "在区块浏览器中查看", dep_shared: "这是服务方的共享充值地址：请只发送 __CHAIN_NAME__ 网络的 USDC，ETH 和其他代币无法入账", deposit_note: "将 USDC 发送到此地址（__CHAIN_NAME__ 网络）", linked: "钱包已绑定，充值自动到账", send_tip: "发送打赏", create_market: "创建市场", create_bet: "创建投注", hours: "截止时间（小时，默认 __DEFAULT_DEADLINE_HOURS__）", hours_cap: "最长 {max} 小时。", onchain: "Cally · 链上", onchain_hint: "在机器人聊天中交易：/oc_buy {id} <选项> <金额>", your_shares: "你的份额", you_won: "你赢了！从合约领取", oc_redeem_hint: "领取收益：/oc_redeem {id}", onchain_load_fail: "市场加载失败", smart_wallet: "智能钱包", smart_deployed: "链上智能账户 (免 gas、赞助)", smart_not_deployed: "智能账户未部署，存入 USDC 即可激活", smart_deposit_hint: "在 __CHAIN_NAME__ 向此地址存入 USDC 即可免 gas 交易", smart_enabled: "免 gas 交易已开启", tip_cap: "单笔打赏上限 {max} USDC", trade_bounds: "单笔交易 {min}–{max} USDC", available: "可用余额", max: "最大", wd_hint: "手续费 __WITHDRAW_FEE_PCT__%，最低 __MIN_WITHDRAW_USDC__ USDC，每天最多 __MAX_WITHDRAWS_PER_DAY__ 次", wd_confirm_title: "确认提现", wd_fee: "手续费", wd_total: "扣除", wd_after: "之后余额", wd_check: "请核对地址——转账不可撤销。确认前不会扣除任何资金。", wd_confirm_btn: "确认", wd_cancel_btn: "取消", wd_queued: "提现已加入队列——USDC 将在一分钟内到账", wd_cancelled: "提现已取消——资金仍在你的余额中", ai: "AI 助手", ai_placeholder: "询问市场…", ai_you: "你", ai_ai: "AI", ai_data_who: "机器人数据", ai_no_answer: "未找到答案", ai_hint: "可以问市场、打赏或你的钱包。", stats: "统计", stat_users: "用户", stat_volume: "交易量", stat_tips: "打赏", about_text: "在 Base 上用 USDC 打赏、预测市场和奖池投注。", tos: "服务条款", pot: "奖池", traders: "交易者", deadline: "截止", awaiting_note: "投注可在机器人内退回", st_open: "进行中", st_awaiting: "等待结算", st_resolved: "已结算", st_cancelled: "已取消", add_option: "添加选项", remove: "删除", kind_market: "市场", kind_bet: "投注", add_app: "添加到 Base App", add_app_error: "添加失败", buy_ok: "已买入 {amt} USDC", bet_ok: "投注成功：{amt} USDC", market_created: "市场已创建", bet_created: "投注已创建", network_error: "网络不可用", pending_parameters: "上一次操作尚未确认。请使用原始参数重试；新参数未发送。", response_incomplete: "操作响应不完整。请重试原始请求。", load_error: "加载失败", error_generic: "错误", dup_request: "该请求已发送", connect_wallet: "请先连接钱包", open_in_app: "在 Telegram 或 Base App 中打开即可查看余额", auth_stale: "会话已过期——请关闭应用后从聊天中重新打开", back: "返回", no_top: "暂无排行", tip_recent: "你常打赏的人", history_more: "仅显示最近的记录——完整历史请在机器人里查看：/history" }
+  ru: { boot_loading: "Подключаемся…", boot_retry: "Сервис не ответил. Повторите загрузку.", retry: "Повторить", wallet: "Кошелёк", balance: "Баланс", theme_toggle: "Переключить тему", nav_tabs: "Разделы приложения", market_detail: "Карточка рынка", deposit: "Пополнить", withdraw: "Вывести", markets: "Рынки", bets: "Ставки", more: "Ещё", send: "Отправить", buy: "Купить", create: "Создать", history: "История", top: "Топ", about: "О боте", lang: "Язык", question: "Вопрос", options: "Варианты", opt_1: "Вариант 1", opt_2: "Вариант 2", opt_3: "Вариант 3", opt_4: "Вариант 4", amount: "Сумма", username: "Никнейм", address: "Адрес", qr_alt: "QR-код адреса пополнения", copied: "Скопировано!", copy: "Копировать", fill_fields: "Заполни все поля", no_markets: "Рынков пока нет", no_bets: "Ставок пока нет", no_history: "История пуста", deposit_title: "Пополнение USDC", dep_network: "Сеть", dep_asset: "Актив", dep_confirmations: "Подтверждения", dep_contract: "Контракт USDC", dep_explorer: "Открыть в обозревателе", dep_shared: "Это общий депозитный адрес сервиса: не отправляй сюда ETH и другие токены — зачисляется только USDC на __CHAIN_NAME__", deposit_note: "Отправь USDC на этот адрес (сеть __CHAIN_NAME__)", linked: "Кошелёк привязан, депозиты автоматические", send_tip: "Отправить чаевые", create_market: "Создать рынок", create_bet: "Создать ставку", hours: "Дедлайн, часы (по умолчанию __DEFAULT_DEADLINE_HOURS__)", hours_cap: "Максимум {max} ч.", onchain: "Cally · ончейн-рынки", onchain_hint: "Торгуй в чате бота: /oc_buy {id} <вариант> <сумма>", your_shares: "Твои доли", you_won: "Ты выиграл! Забери выигрыш из контракта", oc_redeem_hint: "Забери выигрыш: /oc_redeem {id}", onchain_load_fail: "Рынок не загрузился", smart_wallet: "Смарт-кошелёк", smart_deployed: "Ончейн SmartAccount (без газа, спонсируется)", smart_not_deployed: "SmartAccount не развёрнут — пополните USDC для активации", smart_deposit_hint: "Пополните USDC на __CHAIN_NAME__ по этому адресу для безгазовой торговли", smart_enabled: "Безгазовая торговля ВКЛ", tip_cap: "Максимум за один перевод — {max} USDC", trade_bounds: "От {min} до {max} USDC за одну сделку", available: "Доступно", max: "Макс.", wd_hint: "__WITHDRAW_FEE_PCT__% комиссия, минимум __MIN_WITHDRAW_USDC__ USDC, не более __MAX_WITHDRAWS_PER_DAY__ в день", wd_confirm_title: "Подтверди вывод", wd_fee: "Комиссия", wd_total: "Будет списано", wd_after: "Баланс после", wd_check: "Проверь адрес — перевод необратим. Ничего не списано, пока ты не подтвердишь.", wd_confirm_btn: "Подтвердить", wd_cancel_btn: "Отменить", wd_queued: "Вывод поставлен в очередь — USDC придёт на адрес через минуту", wd_cancelled: "Вывод отменён — деньги остались на балансе", ai: "AI-ассистент", ai_placeholder: "Спроси о рынках…", ai_you: "Вы", ai_ai: "ИИ", ai_data_who: "Данные бота", ai_no_answer: "Ответ не найден", ai_hint: "Спроси про рынок, чаевые или кошелёк.", stats: "Статистика", stat_users: "Пользователи", stat_volume: "Объём", stat_tips: "Чаевые", about_text: "Чаевые, рынки предсказаний и ставки в USDC на Base.", tos: "Условия использования", pot: "Пот", traders: "Трейдеры", deadline: "Завершение", awaiting_note: "Ставки можно вернуть в боте", st_open: "открыт", st_awaiting: "ждёт решения", st_resolved: "завершён", st_cancelled: "отменён", add_option: "Добавить вариант", remove: "Удалить", kind_market: "Рынок", kind_bet: "Ставка", add_app: "Добавить в Base App", add_app_error: "Не удалось добавить", buy_ok: "Куплено за {amt} USDC", bet_ok: "Ставка принята: {amt} USDC", market_created: "Рынок создан", bet_created: "Ставка создана", network_error: "Сеть недоступна", pending_parameters: "Предыдущая операция не подтверждена. Повторите исходные параметры; новые не отправлены.", response_incomplete: "Ответ операции получен не полностью. Повторите исходный запрос.", load_error: "Не удалось загрузить", error_generic: "Ошибка", dup_request: "Такой запрос уже отправлен", connect_wallet: "Сначала подключи кошелёк", open_in_app: "Открой в Telegram или Base App — так видно твой баланс", auth_stale: "Сессия истекла — закрой и снова открой приложение из чата", back: "Назад", no_top: "Топ пуст", tip_recent: "Кому ты кидал", history_more: "Показаны последние операции — вся история в боте: /history" },
+  en: { boot_loading: "Connecting…", boot_retry: "The service did not respond. Retry to reconnect.", retry: "Retry", wallet: "Wallet", balance: "Balance", theme_toggle: "Switch theme", nav_tabs: "App sections", market_detail: "Market detail", deposit: "Deposit", withdraw: "Withdraw", markets: "Markets", bets: "Bets", more: "More", send: "Send", buy: "Buy", create: "Create", history: "History", top: "Top", about: "About", lang: "Language", question: "Question", options: "Options", opt_1: "Option 1", opt_2: "Option 2", opt_3: "Option 3", opt_4: "Option 4", amount: "Amount", username: "Username", address: "Address", qr_alt: "Deposit address QR code", copied: "Copied!", copy: "Copy", fill_fields: "Fill all fields", no_markets: "No markets yet", no_bets: "No bets yet", no_history: "No history", deposit_title: "Deposit USDC", dep_network: "Network", dep_asset: "Asset", dep_confirmations: "Confirmations", dep_contract: "USDC contract", dep_explorer: "Open in explorer", dep_shared: "This is the service's shared deposit address: send only USDC on __CHAIN_NAME__ — ETH and other tokens cannot be credited", deposit_note: "Send USDC to this address (__CHAIN_NAME__ network)", linked: "Wallet linked, deposits are automatic", send_tip: "Send tip", create_market: "Create market", create_bet: "Create bet", hours: "Deadline, hours (default __DEFAULT_DEADLINE_HOURS__)", hours_cap: "Up to {max} h.", onchain: "Cally · on-chain", onchain_hint: "Trade in the bot chat: /oc_buy {id} <option> <amount>", your_shares: "Your shares", you_won: "You won! Claim from the contract", oc_redeem_hint: "Claim your winnings: /oc_redeem {id}", onchain_load_fail: "Failed to load market", smart_wallet: "Smart Wallet", smart_deployed: "On-chain SmartAccount (gasless, sponsored)", smart_not_deployed: "SmartAccount not deployed — deposit USDC to activate", smart_deposit_hint: "Deposit USDC on __CHAIN_NAME__ to this address to trade gasless", smart_enabled: "Gasless trading is ON", tip_cap: "Up to {max} USDC per tip", trade_bounds: "From {min} to {max} USDC per trade", available: "Available", max: "Max", wd_hint: "__WITHDRAW_FEE_PCT__% fee, min __MIN_WITHDRAW_USDC__ USDC, up to __MAX_WITHDRAWS_PER_DAY__ per day", wd_confirm_title: "Confirm the withdrawal", wd_fee: "Fee", wd_total: "Debited", wd_after: "Balance after", wd_check: "Check the address — the transfer is irreversible. Nothing is debited until you confirm.", wd_confirm_btn: "Confirm", wd_cancel_btn: "Cancel", wd_queued: "Withdrawal queued — USDC lands on your address in a minute", wd_cancelled: "Withdrawal cancelled — the funds stayed on your balance", ai: "AI Assistant", ai_placeholder: "Ask about markets...", ai_you: "You", ai_ai: "AI", ai_data_who: "Bot data", ai_no_answer: "No answer", ai_hint: "Ask about a market, a tip or your wallet.", stats: "Stats", stat_users: "Users", stat_volume: "Volume", stat_tips: "Tips", about_text: "Tips, prediction markets and pool bets in USDC on Base.", tos: "Terms of Service", pot: "Pot", traders: "Traders", deadline: "Closes", awaiting_note: "Stakes can be refunded in the bot", st_open: "open", st_awaiting: "awaiting resolution", st_resolved: "resolved", st_cancelled: "cancelled", add_option: "Add option", remove: "Remove", kind_market: "Market", kind_bet: "Bet", add_app: "Add to Base App", add_app_error: "Could not add the app", buy_ok: "Bought for {amt} USDC", bet_ok: "Bet placed: {amt} USDC", market_created: "Market created", bet_created: "Bet created", network_error: "Network error", pending_parameters: "The previous operation is unconfirmed. Retry its original parameters; new ones were not sent.", response_incomplete: "The operation response is incomplete. Retry the original request.", load_error: "Failed to load", error_generic: "Error", dup_request: "That request has already been sent", connect_wallet: "Connect the wallet first", open_in_app: "Open in Telegram or Base App to see your balance", auth_stale: "Session expired — close the app and reopen it from the chat", back: "Back", no_top: "No leaders yet", tip_recent: "People you tip", history_more: "Showing the latest entries — the full history is in the bot: /history" },
+  zh: { boot_loading: "正在连接…", boot_retry: "服务未响应，请重试。", retry: "重试", wallet: "钱包", balance: "余额", theme_toggle: "切换主题", nav_tabs: "应用分区", market_detail: "卡片市场", deposit: "充值", withdraw: "提现", markets: "市场", bets: "投注", more: "更多", send: "发送", buy: "买入", create: "创建", history: "历史", top: "排行", about: "关于", lang: "语言", question: "问题", options: "选项", opt_1: "选项1", opt_2: "选项2", opt_3: "选项3", opt_4: "选项4", amount: "金额", username: "用户名", address: "地址", qr_alt: "充值地址二维码", copied: "已复制！", copy: "复制", fill_fields: "请填写所有字段", no_markets: "暂无市场", no_bets: "暂无投注", no_history: "暂无记录", deposit_title: "充值 USDC", dep_network: "网络", dep_asset: "资产", dep_confirmations: "确认数", dep_contract: "USDC 合约", dep_explorer: "在区块浏览器中查看", dep_shared: "这是服务方的共享充值地址：请只发送 __CHAIN_NAME__ 网络的 USDC，ETH 和其他代币无法入账", deposit_note: "将 USDC 发送到此地址（__CHAIN_NAME__ 网络）", linked: "钱包已绑定，充值自动到账", send_tip: "发送打赏", create_market: "创建市场", create_bet: "创建投注", hours: "截止时间（小时，默认 __DEFAULT_DEADLINE_HOURS__）", hours_cap: "最长 {max} 小时。", onchain: "Cally · 链上", onchain_hint: "在机器人聊天中交易：/oc_buy {id} <选项> <金额>", your_shares: "你的份额", you_won: "你赢了！从合约领取", oc_redeem_hint: "领取收益：/oc_redeem {id}", onchain_load_fail: "市场加载失败", smart_wallet: "智能钱包", smart_deployed: "链上智能账户 (免 gas、赞助)", smart_not_deployed: "智能账户未部署，存入 USDC 即可激活", smart_deposit_hint: "在 __CHAIN_NAME__ 向此地址存入 USDC 即可免 gas 交易", smart_enabled: "免 gas 交易已开启", tip_cap: "单笔打赏上限 {max} USDC", trade_bounds: "单笔交易 {min}–{max} USDC", available: "可用余额", max: "最大", wd_hint: "手续费 __WITHDRAW_FEE_PCT__%，最低 __MIN_WITHDRAW_USDC__ USDC，每天最多 __MAX_WITHDRAWS_PER_DAY__ 次", wd_confirm_title: "确认提现", wd_fee: "手续费", wd_total: "扣除", wd_after: "之后余额", wd_check: "请核对地址——转账不可撤销。确认前不会扣除任何资金。", wd_confirm_btn: "确认", wd_cancel_btn: "取消", wd_queued: "提现已加入队列——USDC 将在一分钟内到账", wd_cancelled: "提现已取消——资金仍在你的余额中", ai: "AI 助手", ai_placeholder: "询问市场…", ai_you: "你", ai_ai: "AI", ai_data_who: "机器人数据", ai_no_answer: "未找到答案", ai_hint: "可以问市场、打赏或你的钱包。", stats: "统计", stat_users: "用户", stat_volume: "交易量", stat_tips: "打赏", about_text: "在 Base 上用 USDC 打赏、预测市场和奖池投注。", tos: "服务条款", pot: "奖池", traders: "交易者", deadline: "截止", awaiting_note: "投注可在机器人内退回", st_open: "进行中", st_awaiting: "等待结算", st_resolved: "已结算", st_cancelled: "已取消", add_option: "添加选项", remove: "删除", kind_market: "市场", kind_bet: "投注", add_app: "添加到 Base App", add_app_error: "添加失败", buy_ok: "已买入 {amt} USDC", bet_ok: "投注成功：{amt} USDC", market_created: "市场已创建", bet_created: "投注已创建", network_error: "网络不可用", pending_parameters: "上一次操作尚未确认。请使用原始参数重试；新参数未发送。", response_incomplete: "操作响应不完整。请重试原始请求。", load_error: "加载失败", error_generic: "错误", dup_request: "该请求已发送", connect_wallet: "请先连接钱包", open_in_app: "在 Telegram 或 Base App 中打开即可查看余额", auth_stale: "会话已过期——请关闭应用后从聊天中重新打开", back: "返回", no_top: "暂无排行", tip_recent: "你常打赏的人", history_more: "仅显示最近的记录——完整历史请在机器人里查看：/history" }
 };
 
-let STATE = { lang: window.__seedLang || 'en', balance_usdc: 0, deposit_address: '', markets: [], bets: [], onchain_markets: [], history: [], history_truncated: false, top: [], recent_tips: [], stats: null, smart: null, username: '', tg_id: null, linked_address: '', authStale: false };
+let STATE = { lang: window.__seedLang || 'en', balance_usdc: 0, deposit_address: '', markets: [], bets: [], onchain_markets: [], history: [], history_truncated: false, top: [], recent_tips: [], stats: null, smart: null, username: '', tg_id: null, linked_address: '' };
 let DEMO_MODE = false;
 const DEMO_STATE = {
   lang: 'en', balance_usdc: 250.5, deposit_address: '0x2222222222222222222222222222222222222222',
@@ -958,43 +964,71 @@ function hideDetail() {
 }
 
 // ─── Auth + Load ───
+async function bootRequest(path, options = {}, json = false, timeout = 8000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeout);
+  try {
+    const response = await fetch(path, { ...options, credentials: 'same-origin', signal: controller.signal });
+    return { response, data: json && response.ok ? await response.json() : null };
+  } finally { clearTimeout(timer); }
+}
+
+function bootStatus(key, canRetry = false) {
+  const box = document.getElementById('bootStatus');
+  const msg = document.getElementById('bootMessage');
+  box.hidden = !key;
+  if (key) {
+    msg.dataset.i18n = key;
+    msg.textContent = t(key);
+    document.getElementById('bootRetry').hidden = !canRetry;
+  }
+}
+
 async function probeDemoMode() {
   try {
-    const r = await fetch('/api/health', { credentials: 'same-origin' });
-    return r.headers.get('x-tippy-demo-mode') === 'true';
+    const { response } = await bootRequest('/api/health', {}, false, 2000);
+    return response.headers.get('x-tippy-demo-mode') === 'true';
   } catch(e) { return false; }
 }
 
+let bootBusy = false;
 async function init() {
-  const tg = window.Telegram?.WebApp;
-  if (tg?.onEvent) tg.onEvent('backButtonClicked', dismissTopLayer);
-  if (await probeDemoMode()) {
-    DEMO_MODE = true;
-    Object.assign(STATE, DEMO_STATE);
-    INFO = DEMO_INFO;
-    LIMITS = INFO.limits;
-    FEES = INFO.fees;
-    const mode = document.getElementById('appModeLabel');
-    if (mode) mode.textContent = 'Demo terminal';
-    renderAll();
-    return;
-  }
-  const initData = tg ? (tg.initData || '') : '';
-  if (initData) {
-    try {
-      const r = await fetch('/api/mini/auth', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'same-origin',
+  if (bootBusy) return;
+  bootBusy = true;
+  bootStatus('boot_loading');
+  try {
+    if (await probeDemoMode()) {
+      DEMO_MODE = true;
+      Object.assign(STATE, DEMO_STATE);
+      INFO = DEMO_INFO;
+      LIMITS = INFO.limits;
+      FEES = INFO.fees;
+      const mode = document.getElementById('appModeLabel');
+      if (mode) mode.textContent = 'Demo terminal';
+      renderAll();
+      bootStatus(null);
+      return;
+    }
+    const initData = window.Telegram?.WebApp?.initData || '';
+    if (initData) {
+      const { response } = await bootRequest('/api/mini/auth', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ initData })
       });
-      // 403 here means the blob the webview is holding is too old to mint a
-      // session. Saying "open in Telegram" to someone who IS in Telegram is a
-      // dead end, so remember the real reason and report that instead.
-      if (r.status === 403) STATE.authStale = true;
-    } catch(e) { console.error('auth error', e); }
-  }
-  await Promise.all([loadState(), loadLimits()]);
+      if (response.status === 401 || response.status === 403) {
+        renderAll();
+        bootStatus('auth_stale');
+        return;
+      }
+      if (!response.ok) throw new Error('Mini App authentication unavailable');
+    }
+    loadLimits();
+    const issue = await loadState(true);
+    bootStatus(issue, issue === 'boot_retry');
+  } catch (e) {
+    renderAll();
+    bootStatus('boot_retry', true);
+  } finally { bootBusy = false; }
 }
 
 async function addMiniApp() {
@@ -1004,40 +1038,31 @@ async function addMiniApp() {
   }
 }
 
-async function loadState() {
-  // Nothing can authorise this call before the state has ever loaded: the
-  // session cookie is HttpOnly (the server tells us if it exists) and outside
-  // Telegram/Base App there is no initData to exchange for one. Render the
-  // empty shell instead of firing a request that only answers 401.
-  const tg = window.Telegram?.WebApp;
-  if (STATE.tg_id === null && !(tg && tg.initData)
-      && document.documentElement.dataset.signedIn !== '1') {
+async function loadState(boot = false) {
+  const inTelegram = Boolean(window.Telegram?.WebApp?.initData);
+  if (STATE.tg_id === null && !inTelegram && document.documentElement.dataset.signedIn !== '1') {
     renderAll();
-    toast(t('open_in_app'), 'error');
-    return;
+    if (!boot) toast(t('open_in_app'), 'error');
+    return 'open_in_app';
   }
   try {
-    const r = await fetch('/api/mini/state', { credentials: 'same-origin' });
-    if (r.ok) {
-      const d = await r.json();
-      Object.assign(STATE, d);
+    const { response, data } = await bootRequest('/api/mini/state', {}, true);
+    if (response.ok) {
+      if (!Number.isSafeInteger(data?.tg_id) || !Number.isFinite(data?.balance_usdc)) throw new Error('Invalid state payload');
+      Object.assign(STATE, data);
       renderAll();
       loadSmartWallet();
       loadStats();
-    } else if (r.status === 401) {
-      // Opened outside Telegram/Base App there is no initData to sign, so no
-      // session ever exists. Render the tabs empty rather than leaving blank
-      // sections behind a generic error toast. If the initData WAS sent and the
-      // server refused it, the honest message is "reopen the app", not "open it".
-      renderAll();
-      toast(STATE.authStale ? t('auth_stale') : t('open_in_app'), 'error');
-    } else {
-      toast(t('load_error'), 'error');
+      return null;
     }
-  } catch(e) {
-    console.error('state error', e);
-    toast(t('network_error'), 'error');
-  }
+    if (response.status === 401 || response.status === 403) {
+      const key = inTelegram ? 'auth_stale' : 'open_in_app';
+      if (!boot) toast(t(key), 'error');
+      return key;
+    }
+  } catch (e) { /* startup shows a persistent, retryable error */ }
+  if (!boot) toast(t('load_error'), 'error');
+  return 'boot_retry';
 }
 
 function renderAll() {
@@ -1890,6 +1915,7 @@ document.addEventListener('click', (e) => {
   if (act === 'openCreateBet') { openCreateBet(); return; }
   if (act === 'setLang') { setLang(el.dataset.lang); return; }
   if (act === 'askAI') { askAI(); return; }
+  if (act === 'retryBoot') { init(); return; }
   if (act === 'addMiniApp') { addMiniApp(); return; }
   if (act === 'closeModal') { if (e.target === el) closeModal(e); return; }
   if (act === 'openMarketDetail') { openMarketDetail(el.dataset.id); return; }
@@ -1917,6 +1943,7 @@ document.addEventListener('keydown', (e) => {
 });
 
 // ─── Start ───
+window.Telegram?.WebApp?.onEvent?.('backButtonClicked', dismissTopLayer);
 init();
 </script>
 </body>
