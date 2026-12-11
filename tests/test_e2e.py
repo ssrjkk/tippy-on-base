@@ -802,10 +802,11 @@ def test_e2e_wallet_security(e2e, monkeypatch):
     assert "Подпись не совпадает" in m.answers[0][0]
     assert e2e.linked_address(ALICE) is None
 
-    # garbage signature rejected at the format gate
+    # An unparseable signature must leave the account unlinked.
     m = Message("/confirm 0x1234", from_id=ALICE, bot=bot)
     run(cmd_confirm(m))
-    assert "Формат" in m.answers[0][0]
+    assert "Не удалось разобрать подпись" in m.answers[0][0]
+    assert e2e.linked_address(ALICE) is None
 
     # confirm without a link attempt
     m = Message(f"/confirm 0x{wrong_sig}", from_id=BOB, bot=bot)

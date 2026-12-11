@@ -155,6 +155,13 @@ X-PAYMENT → 200 OK</pre>
               <button class="btn btn-ghost btn-full" id="walletPickerCancel" type="button">Отмена</button>
             </div>
             <button class="btn btn-ghost btn-full" type="button" id="xWalletStart" hidden>Войти через X и кошелёк</button>
+            <button class="btn btn-ghost btn-full" type="button" id="wcOpen" hidden>Кошелёк на телефоне · QR</button>
+            <div class="wallet" id="wcQr" hidden>
+              <p class="hint">Отсканируйте код через WalletConnect в кошельке.</p>
+              <canvas id="wcCanvas" width="220" height="220" role="img" aria-label="QR-код пары WalletConnect"></canvas>
+              <button class="btn btn-ghost btn-full" id="wcCancel" type="button">Отмена</button>
+              <p class="hint">Portions © 2025 Reown, Inc. All Rights Reserved · <a href="/walletconnect-license.txt">Лицензия</a></p>
+            </div>
             <div class="msg" id="connectMsg" role="status"></div>
           </div>
 

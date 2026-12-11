@@ -3318,13 +3318,17 @@ def test_the_window_a_response_carries_is_the_window_its_class_declares(client):
     0xOLD, and the document that chose that address is itself `no-store`. That
     precondition is measured, not asserted: the same URL answered cold and by a
     signed-in session must be the same bytes with the same window."""
-    from web.server import ASSET_CACHE
+    from web.server import ASSET_CACHE, NOTICE_CACHE
 
     root = Path(__file__).resolve().parents[1] / "web" / "static"
     assets = sorted(str(p.relative_to(root)).replace("\\", "/")
                     for p in root.rglob("*")
                     if p.is_file() and p.suffix and not p.name.endswith((".html", ".md")))
-    kinds = {Path(name).suffix for name in assets}
+    headers = (root / "_headers").read_text(encoding="utf-8")
+    edge_notices = dict(re.findall(r"(?m)^(/[^\s]+\.txt)\n  Cache-Control: ([^\n]+)$", headers))
+    assert edge_notices == NOTICE_CACHE
+    assert ".txt" not in ASSET_CACHE, "the exact notice policy must not cache arbitrary text"
+    kinds = {Path(name).suffix for name in assets if f"/{name}" not in NOTICE_CACHE}
     assert len(kinds) >= 4, f"the walk saw {sorted(kinds)} — no gate"
     assert kinds <= set(ASSET_CACHE), f"{sorted(kinds - set(ASSET_CACHE))} reach the client with no declared window"
 
@@ -3332,7 +3336,7 @@ def test_the_window_a_response_carries_is_the_window_its_class_declares(client):
     for name in assets:
         served = client.get(f"/{name}")
         got = served.headers.get("cache-control", "<none>")
-        want = ASSET_CACHE[Path(name).suffix]
+        want = NOTICE_CACHE.get(f"/{name}") or ASSET_CACHE[Path(name).suffix]
         if served.status_code != 200 or got != want:
             offenders.append({"path": f"/{name}", "status": served.status_code, "served": got, "declared": want})
     assert not offenders, "an asset answered something other than its class's window:\n" + json.dumps(offenders)

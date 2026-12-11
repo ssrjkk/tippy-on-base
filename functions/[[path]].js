@@ -239,12 +239,18 @@ function previewDocument(body) {
   });
 }
 
+// Licences ship with the optional adapter; other text belongs to the origin.
+const NOTICE_PATHS = new Set([
+  '/walletconnect-license.txt',
+  '/walletconnect.bundle.js.LEGAL.txt',
+]);
+
 export async function onRequest(context) {
   const { request, env } = context;
   const { pathname, search, host } = new URL(request.url);
   const reads = request.method === 'GET' || request.method === 'HEAD';
 
-  if (reads && ASSET.test(pathname)) {
+  if (reads && (ASSET.test(pathname) || NOTICE_PATHS.has(pathname))) {
     const asset = await env.ASSETS.fetch(request);
     // A miss is not always a 404. Measured on this deployment: a stylesheet the
     // bundle does not carry comes back as the landing document — `200

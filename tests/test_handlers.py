@@ -419,7 +419,7 @@ def _sign_text_from_answer(text):
     return m.group(1)
 
 
-def test_cmd_link_and_confirm_real_signature(ledger):
+def test_cmd_link_and_confirm_real_signature(ledger, monkeypatch):
     m = Message("/link " + ACC.address)
     run(cmd_link(m))
     sign_msg = _sign_text_from_answer(m.answers[0][0])
@@ -430,6 +430,27 @@ def test_cmd_link_and_confirm_real_signature(ledger):
     run(cmd_confirm(m2))
     assert "привязан" in m2.answers[0][0]
     assert ledger.linked_address(ALICE).lower() == ACC.address.lower()
+
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    from bot.chain import core
+    from bot.handlers import wallet
+
+    contract_address = '0x' + '34' * 20
+    link = Message('/link ' + contract_address)
+    run(cmd_link(link))
+    contract = Mock()
+    contract.functions.isValidSignature.return_value.call.return_value = bytes.fromhex('1626ba7e')
+    eth = Mock(chain_id=wallet.common.config.EXPECTED_CHAIN_ID, **{'get_code.return_value': b'\x01'})
+    eth.contract.return_value = contract
+    monkeypatch.setattr(core, 'w3', SimpleNamespace(eth=eth))
+    monkeypatch.setattr(wallet.common.base, 'deposit_cutoff', AsyncMock(return_value=None))
+    confirm = Message('/confirm 0x1234')
+    run(cmd_confirm(confirm))
+    assert 'привязан' in confirm.answers[0][0]
+    assert ledger.linked_address(ALICE).lower() == contract_address
+    contract.functions.isValidSignature.assert_called_once()
 
 
 def test_cmd_confirm_wrong_signature(ledger):

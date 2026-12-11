@@ -31,3 +31,10 @@
 
 /*.png
   Cache-Control: public, max-age=86400, stale-while-revalidate=604800
+
+# The two optional notices ship with the JS bundle; do not cache arbitrary text.
+/walletconnect-license.txt
+  Cache-Control: public, max-age=300, stale-while-revalidate=86400
+
+/walletconnect.bundle.js.LEGAL.txt
+  Cache-Control: public, max-age=300, stale-while-revalidate=86400

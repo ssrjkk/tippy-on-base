@@ -26,6 +26,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel
 
 from bot import config
+from bot.chain.signatures import verify_deployed_wallet
 from bot.ledger import async_ledger as ledger
 from web.refusals import LoginRejected, refuse, refuse_protocol
 
@@ -109,7 +110,7 @@ class WalletLogin(BaseModel):
     signature: str
 
 async def verify_wallet(body: WalletLogin) -> int:
-    """Recover the signer and map it to a linked bot user."""
+    """Verify the EOA or deployed contract signature for a linked bot user."""
     lines = body.message.strip().splitlines()
     exp = next((ln for ln in lines if ln.startswith('Expires:')), None)
     nonce = next((ln for ln in lines if ln.startswith('Nonce:')), None)
@@ -130,12 +131,17 @@ async def verify_wallet(body: WalletLogin) -> int:
             encode_defunct(text=body.message), signature=body.signature,
         )
     except Exception:
-        raise LoginRejected('bad signature') from None
-    if recovered.lower() != body.address.lower():
-        raise LoginRejected('signature does not match address')
-    tg_id = await ledger.tg_id_of_address(recovered)
-    if tg_id is None:
-        raise refuse(None, 404, 'api_wallet_unlinked', bot=config.BOT_USERNAME)
+        recovered = None
+    if recovered and recovered.lower() == body.address.lower():
+        tg_id = await ledger.tg_id_of_address(recovered)
+        if tg_id is None:
+            raise refuse(None, 404, 'api_wallet_unlinked', bot=config.BOT_USERNAME)
+    else:
+        tg_id = await ledger.tg_id_of_address(body.address)
+        if tg_id is None or not await asyncio.to_thread(
+            verify_deployed_wallet, body.address, body.message, body.signature
+        ):
+            raise LoginRejected('signature does not match address' if recovered else 'bad signature')
     # One-time use per signed message: the same (message, signature) must not
     # mint a fresh session twice. Consumed only after full verification.
     nonce_val = nonce.split(': ', 1)[1].strip()

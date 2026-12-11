@@ -1,6 +1,8 @@
 """Wallet handlers: balance, deposit, link, confirm, import/export, withdraw."""
+import asyncio
 import html
 import logging
+import re
 import time
 from decimal import Decimal
 
@@ -10,6 +12,7 @@ from aiogram.types import BufferedInputFile, InlineKeyboardButton, InlineKeyboar
 from eth_utils import is_address, to_checksum_address
 
 from .. import i18n
+from ..chain.signatures import verify_deployed_wallet
 from ..ledger import blocked_destination
 from . import _common as common
 
@@ -158,7 +161,8 @@ async def cmd_confirm(message: types.Message) -> None:
         return
     lang = await common.user_lang(message.from_user.id)
     parts = message.text.strip().split()
-    if len(parts) != 2 or not common.SIG_RE.match(parts[1]):
+    if (len(parts) != 2 or len(parts[1]) > 2 + 2 * 8192
+            or not re.fullmatch(r'0x(?:[0-9a-fA-F]{2})+', parts[1])):
         await message.answer(i18n.t(lang, 'confirm_need_signature'))
         return
     row = await common.ledger.get_link_nonce(message.from_user.id)
@@ -170,15 +174,20 @@ async def cmd_confirm(message: types.Message) -> None:
         await message.answer(i18n.t(lang, 'confirm_expired', min=str(common.config.LINK_NONCE_TTL_SECONDS // 60)))
         return
     sign_text = f'Tippy: link {message.from_user.id}:{nonce}'
-    try:
-        recovered = await common.base.recover_signer(sign_text, parts[1])
-    except Exception:
-        await message.answer(i18n.t(lang, 'confirm_sig_error'))
+    recovered = None
+    if common.SIG_RE.fullmatch(parts[1]):
+        try:
+            recovered = await common.base.recover_signer(sign_text, parts[1])
+        except Exception:
+            pass
+    if not (recovered and recovered.lower() == address.lower()) and not await asyncio.to_thread(
+        verify_deployed_wallet, address, sign_text, parts[1]
+    ):
+        await message.answer(i18n.t(lang, 'confirm_bad_sig' if recovered else 'confirm_sig_error'))
         return
-    if recovered.lower() != address.lower():
-        await message.answer(i18n.t(lang, 'confirm_bad_sig'))
+    if not await common.ledger.confirm_link(message.from_user.id, address, nonce):
+        await message.answer(i18n.t(lang, 'confirm_no_nonce'))
         return
-    await common.ledger.confirm_link(message.from_user.id, address, nonce)
     # Only auto-claim deposits past DEPOSIT_CONFIRM_BLOCKS: linking a wallet
     # must not become a reorg bypass of the scanner's maturity gate. If the
     # chain is unreachable, the link still works and the scanner credits

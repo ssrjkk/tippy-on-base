@@ -346,12 +346,17 @@ async def rate_limit(request: Request, call_next):
     response.headers.setdefault('X-Content-Type-Options', 'nosniff')
     response.headers.setdefault('Referrer-Policy', 'no-referrer')
     response.headers.setdefault('Cache-Control', 'no-store, no-cache, must-revalidate')
+    wc = walletconnect_config() if path == '/' else None
+    connect_sources = "'self'"
+    if wc is not None:
+        base_rpc = 'https://sepolia.base.org' if wc['chain_id'] == 84532 else 'https://mainnet.base.org'
+        connect_sources += f' wss://relay.walletconnect.org {base_rpc}'
     response.headers.setdefault('Content-Security-Policy',
         f"default-src 'self'; script-src 'self' 'nonce-{nonce}' {_CSP_SCRIPT_WHITELIST}; "
         f"style-src 'self' 'unsafe-inline'; "
         f"font-src 'self'; "
         f"img-src 'self' data: https:; "
-        f"connect-src 'self'; frame-src {_CSP_FRAME_WHITELIST}; "
+        f"connect-src {connect_sources}; frame-src {_CSP_FRAME_WHITELIST}; "
         "frame-ancestors 'self' https://web.telegram.org")
     try:
         await ledger.rollback()
@@ -780,6 +785,20 @@ def _ai_has_llm() -> bool:
     from bot import ai
 
     return ai.has_llm()
+
+
+def walletconnect_config() -> dict | None:
+    project_id = os.environ.get('WALLETCONNECT_PROJECT_ID', '').strip()
+    if (not re.fullmatch(r'[0-9a-fA-F]{32}', project_id)
+            or config.EXPECTED_CHAIN_ID not in {8453, 84532}
+            or not (STATIC / 'walletconnect.bundle.js').is_file()):
+        return None
+    return {'project_id': project_id, 'chain_id': config.EXPECTED_CHAIN_ID}
+
+
+@app.get('/api/walletconnect/config', include_in_schema=False)
+def walletconnect_info() -> dict:
+    return walletconnect_config() or {}
 
 
 @app.get('/api/info', tags=['stats'])
@@ -1564,6 +1583,11 @@ ASSET_CACHE = {
     '.png': CACHE_MEDIA,
 }
 
+NOTICE_CACHE = {
+    '/walletconnect-license.txt': CACHE_CODE,
+    '/walletconnect.bundle.js.LEGAL.txt': CACHE_CODE,
+}
+
 
 class BundleFiles(StaticFiles):
     """The bundle directory is the web root — so its source is refused.
@@ -1589,7 +1613,7 @@ class BundleFiles(StaticFiles):
                 return RedirectResponse(home, status_code=301)
             return _not_found(Request(scope))
         response = await super().get_response(path, scope)
-        directive = ASSET_CACHE.get(os.path.splitext(url_path)[1].lower())
+        directive = NOTICE_CACHE.get(url_path) or ASSET_CACHE.get(os.path.splitext(url_path)[1].lower())
         if directive and response.status_code == 200:
             response.headers['Cache-Control'] = directive
         return response

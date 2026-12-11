@@ -19,7 +19,7 @@ External funding figures are quoted from the programs' own pages and listed in
   денежную экономику на Base: чаевые в USDC, два движка рынков прогнозов
   (паримутуэл и LMSR-AMM), платный контент, токены авторов с дивидендами,
   рекуррентные подписки, автономный AI-агент и приём платежей от AI-агентов по x402.
-- **Что уже написано:** 47 команд бота, 57 HTTP-маршрута, 9 контрактов, 18 доменных
+- **Что уже написано:** 47 команд бота, 58 HTTP-маршрута, 9 контрактов, 18 доменных
   миксинов леджера, 10 модулей агента, 1569 обычных тестов + 199 боевых. Три языка.
 - **Что выключено флагами:** ончейн-рынки (ERC-1155) и gasless-кошельки (ERC-4337).
   Код есть, деплой на mainnet — нет.
@@ -120,9 +120,9 @@ The catalog is plain data in `bot/commands_catalog.py`, read by both the bot (wh
 wraps it into `BotCommand`) and the web process (which publishes it through
 `/api/info`), so the menu and the website cannot drift apart.
 
-### 4.2 Web and Mini App — 57 HTTP routes (Live)
+### 4.2 Web and Mini App — 58 HTTP routes (Live)
 
-- **35 routes in `web/server.py`**: the landing page with a working workspace
+- **36 routes in `web/server.py`**: the landing page with a working workspace
   (balance, tip, withdraw, markets, bets, create, onchain, history), a slide-over
   trade drawer that quotes LMSR prices from the server, a ⌘K market search over the
   lists already on screen, the x402 handshake sandbox, `/app`,
@@ -133,7 +133,7 @@ wraps it into `BotCommand`) and the web process (which publishes it through
   `onchain/market/{id}`, `leaderboard`,
   `user/{id}`, `info`, `health`, `solvency`, `ai/status`, `wallet`, `agent/status`,
   `agent/audit`, `POST /ask`, the x402 endpoints `POST /api/x402/tip` and
-  `POST /api/x402/paywall`, and `POST /api/webhook-miniaction`.
+  `POST /api/x402/paywall`, `POST /api/webhook-miniaction`, and the optional WalletConnect setup.
 - **12 routes in `web/mini.py`**: `auth`, `state`, `lang`, `tip`, `betplace`,
   `create`, `trade`, `smartbuy`, `smartwallet`, `withdraw`, `withdraw/confirm`,
   `onchain/{market_id}`. Every money-moving POST
@@ -575,7 +575,7 @@ Every internal figure above can be re-measured from a clean checkout:
 # command inventory (47 commands, 7 groups)
 python -c "import ast,pathlib,collections;t=ast.parse(pathlib.Path('bot/commands_catalog.py').read_text(encoding='utf-8-sig'));r=[ast.literal_eval(e) for n in ast.walk(t) if isinstance(n,ast.Assign) and getattr(n.targets[0],'id','')=='BOT_COMMAND_SPECS' for e in n.value.elts];print(len(r),dict(collections.Counter(x[2] for x in r)))"
 
-# HTTP routes — every module under web/ that carries them (35 + 12 + 5 + 1 + 4)
+# HTTP routes — every module under web/ that carries them (36 + 12 + 5 + 1 + 4)
 python -X utf8 -c "import re,pathlib;n=[(p.as_posix(),len(re.findall(r'@(?:app|router)\.(get|post|put|delete)\(',p.read_text(encoding='utf-8-sig')))) for p in sorted(pathlib.Path('web').glob('*.py'))];print([x for x in n if x[1]],sum(c for _,c in n))"
 
 # the only platform revenue line
@@ -593,8 +593,8 @@ Lines of code: every file `git ls-files` reports with one of `.py .sol .js .css
 .html .sh .ps1`, counted as `len(splitlines())` and grouped by top-level directory
 — so the vendored `contracts/lib/` (a `.gitkeep` in git) never enters, and neither
 does a scratch file `.gitignore` keeps out of the clone. Measured this way the tree
-is **85,736** lines: tests 41,310 · bot 20,862 · web 13,115 · scripts 2,907 ·
-contracts 2,649 · agent 1,636 · alembic 1,480 · deploy 1,373 · functions 348 ·
+is **85,984** lines: tests 41,412 · bot 20,909 · web 13,208 · scripts 2,907 ·
+contracts 2,649 · agent 1,636 · alembic 1,480 · deploy 1,373 · functions 354 ·
 script 56 (the one Foundry deploy script at the repository root).
 
 Live configuration is published by the origin itself: `GET /api/info` (chain,

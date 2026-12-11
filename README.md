@@ -310,6 +310,7 @@ bot/
 │  ├─ tokens.py         token metadata, decimals
 │  ├─ dex.py            price feeds
 │  ├─ prices.py         quote helpers
+│  ├─ signatures.py     Deployed Base wallet signature checks
 │  ├─ basenames.py      ENSIP-19 reverse resolution
 │  └─ network.py        chain labels, explorer URLs
 ├─ ai.py                provider chain: failover, parks, shared daily budget
