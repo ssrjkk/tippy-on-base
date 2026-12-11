@@ -147,8 +147,14 @@ X-PAYMENT → 200 OK</pre>
               <span class="mono">wallet_links</span>, которую заполняет бот командой
               <span class="mono">/link</span>. Кошелёк, не привязанный в боте, войти не сможет.
             </p>
-            <button class="btn btn-ghost btn-full" data-act="walletLogin">Подключить кошелёк</button>
-            <div class="msg" id="connectMsg"></div>
+            <button class="btn btn-ghost btn-full" id="walletLoginButton"
+                    type="button" aria-expanded="false" aria-controls="walletPicker">Подключить кошелёк</button>
+            <div id="walletPicker" role="group" aria-labelledby="walletPickerLabel" hidden>
+              <p id="walletPickerLabel" class="hint">Выберите кошелёк для подписи:</p>
+              <div id="walletChoices"></div>
+              <button class="btn btn-ghost btn-full" id="walletPickerCancel" type="button">Отмена</button>
+            </div>
+            <div class="msg" id="connectMsg" role="status"></div>
           </div>
 
           <div>

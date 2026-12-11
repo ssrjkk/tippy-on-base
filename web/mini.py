@@ -55,15 +55,21 @@ def verify_init_data(init_data: str, request: Request | None = None) -> int:
     """
     if not init_data or '=' not in init_data:
         raise refuse_protocol(request, 403, 'api_miniapp_login_failed', 'missing initData')
-    pairs = [p.split('=', 1) for p in init_data.split('&') if '=' in p]
-    data: dict[str, str] = dict(pairs)
+    # Telegram signs decoded query values, without re-serializing embedded JSON.
+    try:
+        pairs = urllib.parse.parse_qsl(init_data, keep_blank_values=True, strict_parsing=True, errors='strict')
+    except ValueError:
+        raise refuse_protocol(request, 403, 'api_miniapp_login_failed', 'malformed initData') from None
+    data = dict(pairs)
+    if len(data) != len(pairs):
+        raise refuse_protocol(request, 403, 'api_miniapp_login_failed', 'duplicate initData field')
     received_hash = data.pop('hash', '')
     if not received_hash:
         raise refuse_protocol(request, 403, 'api_miniapp_login_failed', 'missing hash')
     check_string = '\n'.join(f'{k}={data[k]}' for k in sorted(data))
     secret = hmac.new(b'WebAppData', config.BOT_TOKEN.encode(), hashlib.sha256).digest()
     expected = hmac.new(secret, check_string.encode(), hashlib.sha256).hexdigest()
-    if not hmac.compare_digest(expected, received_hash):
+    if not received_hash.isascii() or not hmac.compare_digest(expected, received_hash):
         raise refuse_protocol(request, 403, 'api_miniapp_login_failed', 'bad signature')
     try:
         auth_date = int(data.get('auth_date', '0'))
@@ -74,10 +80,7 @@ def verify_init_data(init_data: str, request: Request | None = None) -> int:
     if time.time() - auth_date > INIT_DATA_TTL:
         raise refuse_protocol(request, 403, 'api_miniapp_login_failed', 'stale initData')
     try:
-        # initData is form-urlencoded: the `user` value is a percent-encoded
-        # JSON object ({"id":123,...} never appears literally). The HMAC above
-        # stays over the raw encoded string, exactly as Telegram signs it.
-        user = _json.loads(urllib.parse.unquote(data['user']))
+        user = _json.loads(data['user'])
         return int(user['id'])
     except (KeyError, IndexError, ValueError, TypeError):
         raise refuse_protocol(request, 403, 'api_miniapp_login_failed', 'missing user') from None
@@ -222,8 +225,8 @@ async def mini_auth(body: InitAuth, request: Request):
     tg_id = verify_init_data(body.initData, request)
     username = None
     try:
-        raw_user = next((v for k, v in (p.split('=', 1) for p in body.initData.split('&')) if k == 'user'))
-        u = _json.loads(urllib.parse.unquote(raw_user))
+        fields = dict(urllib.parse.parse_qsl(body.initData, keep_blank_values=True))
+        u = _json.loads(fields['user'])
         username = u.get('username')
     except Exception:
         pass
