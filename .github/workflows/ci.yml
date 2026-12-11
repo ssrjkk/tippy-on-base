@@ -57,6 +57,79 @@ jobs:
       - name: Compile every module
         run: python -m compileall -q bot web deploy agent
 
+  container-smoke:
+    name: Container smoke (isolated Postgres)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Build the deploy image
+        run: docker build -t tippy-smoke .
+      - name: Check migrations, HTTP, and restart without network egress
+        shell: bash
+        run: |
+          set -euo pipefail
+          db_pass="$(openssl rand -hex 24)"
+          docker pull postgres:16-alpine@sha256:cf78e76683b9ca8c5733cbbdce6c9262b45b6767934dd0a95e671f9a0fc20685
+          docker network create --internal tippy-smoke
+          docker run -d --name tippy-smoke-db --network tippy-smoke \
+            -e POSTGRES_USER=tippy -e "POSTGRES_PASSWORD=$db_pass" -e POSTGRES_DB=tippy \
+            postgres:16-alpine@sha256:cf78e76683b9ca8c5733cbbdce6c9262b45b6767934dd0a95e671f9a0fc20685
+          for attempt in {1..30}; do
+            if docker exec tippy-smoke-db pg_isready -h 127.0.0.1 -U tippy; then break; fi
+            test "$attempt" -lt 30
+            sleep 2
+          done
+          docker run -d --name tippy-smoke-app --network tippy-smoke \
+            -e "DATABASE_URL=postgresql://tippy:$db_pass@tippy-smoke-db:5432/tippy" \
+            -e BOT_TOKEN=1:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi \
+            -e "HOT_WALLET_KEY=0x$(openssl rand -hex 32)" \
+            -e "WALLET_ENC_KEY=$(openssl rand -hex 32)" -e "SECRET_KEY=$(openssl rand -hex 32)" \
+            -e BASE_RPC_URL=http://127.0.0.1:1 -e AGENT_TG_ID=0 -e X402_ENABLED=0 \
+            -e SMART_WALLET_ENABLED=0 -e CREATE2_SAFE_DEPOSITS=0 \
+            tippy-smoke --web-only
+
+          probe() {
+            for attempt in {1..45}; do
+              if docker exec -i tippy-smoke-app python - <<'PY_PROBE'
+          import json
+          from urllib.request import urlopen
+
+          origin = "http://127.0.0.1:8000"
+          with urlopen(origin + "/api/health", timeout=8) as response:
+              assert response.headers.get_content_type() == "application/json"
+              payload = json.load(response)
+              assert payload.get("status") == payload.get("db") == "ok", payload
+          with urlopen(origin + "/api/stats", timeout=5) as response:
+              assert json.load(response)["users"] == 0
+          for suffix in ("/", "/app"):
+              with urlopen(origin + suffix, timeout=5) as response:
+                  assert response.headers.get_content_type() == "text/html"
+                  assert b"Tippy" in response.read()
+          PY_PROBE
+              then return 0; fi
+              test "$attempt" -lt 45 || return 1
+              sleep 2
+            done
+          }
+          probe
+          revision="$(docker exec tippy-smoke-db psql -U tippy -d tippy -Atc 'SELECT version_num FROM alembic_version')"
+          test -n "$revision"
+          docker restart tippy-smoke-app
+          probe
+          test "$revision" = "$(docker exec tippy-smoke-db psql -U tippy -d tippy -Atc 'SELECT version_num FROM alembic_version')"
+      - name: Inspect failed smoke
+        if: failure()
+        run: |
+          docker ps -a
+          docker logs --tail 60 tippy-smoke-app || true
+          docker logs --tail 30 tippy-smoke-db || true
+      - name: Clean up
+        if: always()
+        run: |
+          docker rm -f tippy-smoke-app tippy-smoke-db || true
+          docker network rm tippy-smoke || true
+
   test:
     name: Tests (pytest)
     runs-on: ubuntu-24.04
