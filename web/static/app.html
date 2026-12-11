@@ -990,6 +990,7 @@ function renderBootStatus() {
     msg.dataset.i18n = bootKey;
     msg.textContent = t(bootKey);
   }
+  document.getElementById('bootRetry').textContent = t('retry');
   if (bootCanRetry) document.getElementById('bootRetry').removeAttribute('hidden');
   else document.getElementById('bootRetry').setAttribute('hidden', '');
 }
