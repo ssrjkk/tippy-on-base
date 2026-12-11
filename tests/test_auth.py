@@ -183,7 +183,7 @@ def test_landing_page_hosts_the_widget_and_its_state(client):
     assert r.cookies.get(auth.LOGIN_STATE_COOKIE)
 
 
-def test_csp_frames_the_telegram_login_widget(client):
+def test_csp_frames_the_telegram_login_widget(client, monkeypatch):
     """The widget draws its button inside an oauth.telegram.org iframe.
 
     ``frame-src`` unset means the frame falls back to ``default-src 'self'`` and
@@ -192,6 +192,15 @@ def test_csp_frames_the_telegram_login_widget(client):
     """
     csp = client.get("/").headers["content-security-policy"]
     assert "frame-src 'self' https://oauth.telegram.org;" in csp
+
+    from web import server
+
+    assert "connect-src 'self';" in csp
+    assert client.get("/api/walletconnect/config").json() == {}
+    monkeypatch.setattr(server, "walletconnect_config", lambda: {"project_id": "ac" * 16, "chain_id": 84532})
+    landing = client.get("/").headers["content-security-policy"]
+    assert "connect-src 'self' wss://relay.walletconnect.org https://sepolia.base.org;" in landing
+    assert "connect-src 'self';" in client.get("/app").headers["content-security-policy"]
 
 
 def test_telegram_login_with_state_from_landing_page(ledger):
@@ -307,7 +316,7 @@ def test_wallet_login_linked_account(client, ledger):
     assert auth.parse_session(r.cookies.get(auth.COOKIE_NAME)) == 3101
 
 
-def test_wallet_login_replay_rejected(client, ledger):
+def test_wallet_login_replay_rejected(client, ledger, monkeypatch):
     """The same signed (message, signature) must not mint a session twice."""
     acct = Account.from_key("0x" + "66" * 32)
     address = acct.address
@@ -330,6 +339,46 @@ def test_wallet_login_replay_rejected(client, ledger):
     )
     assert r2.status_code == 403
     assert "уже использован" in r2.json()["detail"]
+
+    # A contract uses its own linked identity, not an owner address recovered
+    # from a personal_sign signature. A refused check must not consume nonce.
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from eth_account.messages import defunct_hash_message
+    from web3 import Web3
+
+    from bot.chain import core
+
+    contract_address = Web3.to_checksum_address('0x' + '12' * 20)
+    nonce = ledger.new_link_nonce(3105, contract_address)
+    assert ledger.confirm_link(3105, contract_address, nonce)
+    message = _wallet_message(contract_address)
+    payload = {'address': contract_address, 'message': message, 'signature': '0x1234'}
+    contract = Mock()
+    check = contract.functions.isValidSignature.return_value.call
+    eth = Mock(chain_id=auth.config.EXPECTED_CHAIN_ID, **{'get_code.return_value': b''})
+    eth.contract.return_value = contract
+    monkeypatch.setattr(core, 'w3', SimpleNamespace(eth=eth))
+
+    assert client.post('/api/auth/wallet', json=payload).status_code == 403
+    contract.functions.isValidSignature.assert_not_called()
+    eth.get_code.return_value = b'\x01'
+    eth.chain_id = 1
+    assert client.post('/api/auth/wallet', json=payload).status_code == 403
+    contract.functions.isValidSignature.assert_not_called()
+    eth.chain_id = auth.config.EXPECTED_CHAIN_ID
+    check.return_value = b'\x00' * 4
+    assert client.post('/api/auth/wallet', json=payload).status_code == 403
+    check.return_value = bytes.fromhex('1626ba7e')
+    result = client.post('/api/auth/wallet', json=payload)
+    assert result.status_code == 200
+    assert auth.parse_session(result.cookies.get(auth.COOKIE_NAME)) == 3105
+    eth.get_code.assert_called_with(contract_address)
+    contract.functions.isValidSignature.assert_called_with(
+        defunct_hash_message(text=message), bytes.fromhex('1234')
+    )
+    assert client.post('/api/auth/wallet', json=payload).status_code == 403
 
 
 def test_wallet_login_unlinked_wallet(client):

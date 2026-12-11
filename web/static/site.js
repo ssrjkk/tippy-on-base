@@ -305,6 +305,7 @@
 
   async function boot() {
     wireConnect();
+    void wireWalletConnect();
     initHeroCanvas();
     wireXIdentity();
     reportLoginFailure();
@@ -927,6 +928,61 @@
     } catch (_) {
       // Optional feature: it must not block Telegram or standard wallet login.
     }
+  }
+
+  async function wireWalletConnect() {
+    var settings;
+    try {
+      settings = await api('/api/walletconnect/config');
+    } catch (_) {
+      return;
+    }
+    if (!settings.project_id) return;
+    var button = $('wcOpen');
+    var qr = $('wcQr');
+    var canvas = $('wcCanvas');
+    var cancel = $('wcCancel');
+    var attempt = null;
+    button.hidden = false;
+    cancel.addEventListener('click', function () {
+      if (attempt) attempt.abort();
+      qr.hidden = true;
+      button.focus();
+    });
+    button.addEventListener('click', async function () {
+      if (attempt || walletLoginPending) return;
+      var controller = new AbortController();
+      attempt = controller;
+      button.disabled = true;
+      var target;
+      var deadline = setTimeout(function () { controller.abort(); }, 90000);
+      try {
+        showOk('connectMsg', 'Создаю QR-код подключения…');
+        var adapter = await import('/walletconnect.bundle.js');
+        var cancelled = new Promise(function (_, reject) {
+          if (controller.signal.aborted) reject(new Error('Cancelled'));
+          else controller.signal.addEventListener('abort', function () { reject(new Error('Cancelled')); }, { once: true });
+        });
+        target = await Promise.race([cancelled, adapter.connectWallet({
+          projectId: settings.project_id, chainId: settings.chain_id,
+          canvas: canvas, signal: controller.signal,
+          onReady: function () { qr.hidden = false; cancel.focus(); },
+        })]);
+        clearTimeout(deadline);
+        qr.hidden = true;
+        await walletLogin(target);
+      } catch (error) {
+        if (controller.signal.aborted) clearMsg('connectMsg');
+        else showError('connectMsg', 'Мобильный кошелёк не подключился. Проверьте сеть Base и попробуйте ещё раз.');
+      } finally {
+        clearTimeout(deadline);
+        qr.hidden = true;
+        canvas.getContext('2d')?.clearRect(0, 0, canvas.width, canvas.height);
+        button.disabled = false;
+        attempt = null;
+        if (target) void target.close();
+      }
+    });
   }
 
   var announcedWallets = new Map();

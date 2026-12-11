@@ -1,0 +1,15 @@
+{
+  "name": "tippy-walletconnect",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@walletconnect/ethereum-provider": "2.26.1",
+    "qrcode": "1.5.4"
+  },
+  "devDependencies": {
+    "esbuild": "0.27.5"
+  },
+  "scripts": {
+    "build": "esbuild adapter.mjs --bundle --minify --platform=browser --format=esm --legal-comments=external --outfile=../../web/static/walletconnect.bundle.js && cp WALLETCONNECT-LICENSE.md ../../web/static/walletconnect-license.txt"
+  }
+}

@@ -122,3 +122,8 @@ artifacts/
 
 # Cloudflare Pages/Workers local state (cache, dev certs, persisted D1)
 .wrangler/
+
+# Optional local WalletConnect build
+integrations/walletconnect/node_modules/
+web/static/walletconnect.bundle.js*
+web/static/walletconnect-license.txt
