@@ -156,13 +156,16 @@ def _edge_asset_pattern(path: Path | None = None) -> re.Pattern[str]:
 def _edge_asks_the_bundle_first(path: Path | None = None) -> bool:
     """True while an asset path is answered from the bundle before the origin is named.
 
-    Anchored on the `if (reads && ASSET.test(pathname))` statement itself, not on a
-    substring: a branch rewritten as `if (false && …)` still contains the text of the
-    original and would answer «the bundle is still asked first» while nothing reaches
-    it any more. A missing branch is reported, not read as a pass.
+    Match the live read guard and its first statement: an asset, or one of the
+    exact optional licence paths, must reach ASSETS.fetch. A dead branch cannot
+    pass by containing the right words in a comment or as part of its condition.
     """
     source = (path or EDGE).read_text(encoding="utf-8-sig")
-    bundle = re.search(r"if \(reads && ASSET\.test\(pathname\)\) \{", source)
+    bundle = re.search(
+        r"(?m)^  if \(reads && \(ASSET\.test\(pathname\) \|\| NOTICE_PATHS\.has\(pathname\)\)\) \{\n"
+        r"    const asset = await env\.ASSETS\.fetch\(request\);$",
+        source,
+    )
     assert bundle, (
         "the Function no longer carries a live branch that answers an asset out of the "
         "bundle, so every public probe now depends on the origin it measures"

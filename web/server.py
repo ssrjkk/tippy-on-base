@@ -1583,6 +1583,11 @@ ASSET_CACHE = {
     '.png': CACHE_MEDIA,
 }
 
+NOTICE_CACHE = {
+    '/walletconnect-license.txt': CACHE_CODE,
+    '/walletconnect.bundle.js.LEGAL.txt': CACHE_CODE,
+}
+
 
 class BundleFiles(StaticFiles):
     """The bundle directory is the web root — so its source is refused.
@@ -1608,7 +1613,7 @@ class BundleFiles(StaticFiles):
                 return RedirectResponse(home, status_code=301)
             return _not_found(Request(scope))
         response = await super().get_response(path, scope)
-        directive = ASSET_CACHE.get(os.path.splitext(url_path)[1].lower())
+        directive = NOTICE_CACHE.get(url_path) or ASSET_CACHE.get(os.path.splitext(url_path)[1].lower())
         if directive and response.status_code == 200:
             response.headers['Cache-Control'] = directive
         return response
