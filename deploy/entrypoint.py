@@ -38,4 +38,4 @@ if __name__ == "__main__":
     code = run_migrations()
     if code != 0:
         sys.exit(code)
-    os.execv(sys.executable, [sys.executable, "-m", "deploy.run"])
+    os.execv(sys.executable, [sys.executable, "-m", "deploy.run", *sys.argv[1:]])
