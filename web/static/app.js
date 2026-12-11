@@ -1,5 +1,4 @@
 const $ = (id) => document.getElementById(id);
-document.body.classList.add("js");
 
 const REDUCED_MOTION = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 let DEMO_MODE = false;
@@ -193,23 +192,6 @@ const fmtPct = (x) =>
 // Probability display may round, but configured fees must preserve their stated rate.
 const fmtFeePct = (x) =>
   (x ?? 0).toLocaleString("ru-RU", { maximumSignificantDigits: 15 }) + "%";
-
-/* ---------- reveal-on-scroll ---------- */
-/* threshold 0.1 meant a section taller than ten viewports could never reach
- * 10% visibility and stayed transparent; any pixel entering the band above
- * the last 10% now triggers it. */
-const io = new IntersectionObserver(
-  (entries) => {
-    for (const e of entries) {
-      if (e.isIntersecting) {
-        e.target.classList.add("is-visible");
-        io.unobserve(e.target);
-      }
-    }
-  },
-  { rootMargin: "0px 0px -10% 0px" }
-);
-document.querySelectorAll(".reveal").forEach((el) => io.observe(el));
 
 /* ---------- count-up for numbers ---------- */
 function animateCount(el, target) {
