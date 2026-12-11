@@ -306,6 +306,7 @@
   async function boot() {
     wireConnect();
     initHeroCanvas();
+    wireXIdentity();
     reportLoginFailure();
     // The session cookie is HttpOnly, so the server renders whether there is
     // one: probing /api/me without it only answers 401, which every anonymous
@@ -330,7 +331,7 @@
     $('connect').hidden = true;
     $('workspace').hidden = false;
     renderAuthArea();
-    await Promise.all([loadInfo(), loadState()]);
+    await Promise.all([loadInfo(), loadState(), refreshXIdentity()]);
     renderPositions();
   }
 
@@ -874,6 +875,60 @@
 
   /* ---------- connect ---------- */
 
+  var xFlow = new URLSearchParams(location.search).get('x_link') || '';
+  var xWalletRequired = xFlow === 'wallet_required';
+
+  function wireXIdentity() {
+    async function startX(mode, button, message) {
+      button.disabled = true;
+      try {
+        var result = await post('/api/auth/x/start?mode=' + mode, {});
+        var url = new URL(result.authorization_url);
+        if (url.origin !== 'https://x.com' || url.pathname !== '/i/oauth2/authorize') {
+          throw new Error('Не удалось открыть авторизацию X.');
+        }
+        location.assign(url.href);
+      } catch (error) {
+        showError(message, error.message || 'Не удалось открыть авторизацию X.');
+      } finally {
+        button.disabled = false;
+      }
+    }
+    $('xWalletStart').addEventListener('click', function () { startX('login', this, 'connectMsg'); });
+    $('xLinkStart').addEventListener('click', function () { startX('link', this, 'xLinkMsg'); });
+    if (xFlow && !xWalletRequired) clearXFlowUrl();
+    if (xWalletRequired) {
+      $('walletLoginButton').textContent = 'Подписать вход кошельком';
+      showOk('connectMsg', 'X подтверждён. Теперь подпишите вход привязанным кошельком.');
+    }
+    if (xFlow === 'linked') showOk('xLinkMsg', 'Аккаунт X привязан.');
+    if (['expired', 'cancelled', 'provider_error', 'wallet_changed', 'conflict'].includes(xFlow)) {
+      var note = xFlow === 'conflict' ? 'Аккаунт X уже связан с другим профилем или кошелёк изменился.'
+        : 'Не удалось подтвердить X. Начните заново.';
+      showError('connectMsg', note);
+      showError('xLinkMsg', note);
+    }
+    void refreshXIdentity();
+  }
+
+  function clearXFlowUrl() {
+    var url = new URL(location.href);
+    url.searchParams.delete('x_link');
+    history.replaceState(history.state, '', url.href);
+  }
+
+  async function refreshXIdentity() {
+    try {
+      var result = await api('/api/auth/x/status');
+      $('xWalletStart').hidden = !result.enabled;
+      $('xLinkRow').hidden = !result.enabled;
+      $('xLinkStart').hidden = !result.enabled || result.linked || !me?.linked_address;
+      $('xLinkLabel').textContent = result.linked ? 'Аккаунт X привязан' : 'Аккаунт X';
+    } catch (_) {
+      // Optional feature: it must not block Telegram or standard wallet login.
+    }
+  }
+
   var announcedWallets = new Map();
   var walletLoginPending = false;
   var walletDiscoveryTimer = 0;
@@ -988,9 +1043,11 @@
       var signature = await provider.request({
         method: 'personal_sign', params: [message, addr],
       });
-      await post('/api/auth/wallet', { address: addr, message: message, signature: signature });
+      await post(xWalletRequired ? '/api/auth/x/wallet' : '/api/auth/wallet', { address: addr, message: message, signature: signature });
       if (!(await probeMe())) throw new Error('Сеанс не открылся. Попробуйте ещё раз или войдите через Telegram.');
       showOk('connectMsg', 'Кошелёк подтверждён, загружаю кабинет.');
+      if (xWalletRequired) clearXFlowUrl();
+      xWalletRequired = false;
       await afterSignIn();
     } catch (e) {
       showError('connectMsg', Number(e?.code) === 4001 ? 'Запрос отклонён в кошельке.' : (e?.message || 'Не удалось войти через кошелёк.'));

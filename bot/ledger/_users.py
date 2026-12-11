@@ -226,6 +226,46 @@ class LedgerUsersMixin:
 
 
 
+    def has_x_identity(self, tg_id: int) -> bool:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT 1 FROM users u JOIN wallet_links w USING (tg_id) "
+                "WHERE u.tg_id = %s AND u.x_identity IS NOT NULL AND u.x_wallet = LOWER(w.address)",
+                (tg_id,),
+            ).fetchone()
+        return row is not None
+
+    def x_identity_matches(self, tg_id: int, address: str, x_identity: str) -> bool:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT 1 FROM users u JOIN wallet_links w USING (tg_id) "
+                "WHERE u.tg_id = %s AND u.x_identity = %s AND u.x_wallet = LOWER(%s::text) "
+                "AND u.x_wallet = LOWER(w.address)", (tg_id, x_identity, address),
+            ).fetchone()
+        return row is not None
+
+    def bind_x_identity(self, tg_id: int, address: str, x_identity: str) -> bool:
+        from psycopg.errors import UniqueViolation
+
+        with self._lock:
+            try:
+                wallet = self._conn.execute(
+                    "SELECT address FROM wallet_links WHERE tg_id = %s FOR UPDATE", (tg_id,),
+                ).fetchone()
+                attached = None
+                if wallet and address.lower() == wallet["address"].lower():
+                    attached = self._conn.execute(
+                        "UPDATE users SET x_identity = %s, x_wallet = LOWER(%s::text) "
+                        "WHERE tg_id = %s AND (x_identity IS NULL OR x_identity = %s) RETURNING tg_id",
+                        (x_identity, address, tg_id, x_identity),
+                    ).fetchone()
+                self._conn.commit()
+                return attached is not None
+            except UniqueViolation:
+                self._conn.rollback()
+                return False
+
+
     def tg_id_of_address(self, address: str) -> int | None:
         with self._lock:
             row = self._conn.execute(
