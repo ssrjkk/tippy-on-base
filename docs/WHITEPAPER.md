@@ -592,8 +592,8 @@ Lines of code: every file `git ls-files` reports with one of `.py .sol .js .css
 .html .sh .ps1`, counted as `len(splitlines())` and grouped by top-level directory
 — so the vendored `contracts/lib/` (a `.gitkeep` in git) never enters, and neither
 does a scratch file `.gitignore` keeps out of the clone. Measured this way the tree
-is **85,104** lines: tests 41,230 · bot 20,822 · web 12,622 · scripts 2,906 ·
-contracts 2,649 · agent 1,636 · alembic 1,462 · deploy 1,373 · functions 348 ·
+is **85,167** lines: tests 41,266 · bot 20,822 · web 12,622 · scripts 2,906 ·
+contracts 2,649 · agent 1,636 · alembic 1,462 · deploy 1,400 · functions 348 ·
 script 56 (the one Foundry deploy script at the repository root).
 
 Live configuration is published by the origin itself: `GET /api/info` (chain,
