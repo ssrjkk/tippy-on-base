@@ -39,14 +39,27 @@ services:
       # is ignored and the real TCP peer IP is used for rate-limiting.
       TRUST_PROXY_XFF: "1"
       TRUSTED_PROXY_PEERS: "172.20.0.3,127.0.0.1"
+    # Keep the private database network and join the tunnel network.
+    networks:
+      - default
+      - tippy
     # No host "ports" mapping on purpose: the app must not be directly
     # reachable on the VM's public IP — only through the cloudflared tunnel /
     # Koyeb edge. The healthcheck below runs inside the container against
     # 127.0.0.1, so it still works without a published port.
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request as u,os;u.urlopen('http://127.0.0.1:%s/api/health'%os.environ.get('WEB_PORT','8000'),timeout=5)"]
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import json, os, urllib.request as u;
+          port = os.environ.get("PORT", os.environ.get("WEB_PORT", "8000"));
+          result = u.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=8);
+          data = json.load(result);
+          raise SystemExit(0 if data.get("status") == "ok" and data.get("db") == "ok" else 1)
       interval: 10s
-      timeout: 5s
+      timeout: 9s
       retries: 12
       start_period: 30s
     deploy:
