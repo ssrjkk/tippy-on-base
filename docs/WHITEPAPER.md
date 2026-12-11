@@ -19,8 +19,8 @@ External funding figures are quoted from the programs' own pages and listed in
   денежную экономику на Base: чаевые в USDC, два движка рынков прогнозов
   (паримутуэл и LMSR-AMM), платный контент, токены авторов с дивидендами,
   рекуррентные подписки, автономный AI-агент и приём платежей от AI-агентов по x402.
-- **Что уже написано:** 47 команд бота, 53 HTTP-маршрута, 9 контрактов, 18 доменных
-  миксинов леджера, 10 модулей агента, 1568 обычных тестов + 199 боевых. Три языка.
+- **Что уже написано:** 47 команд бота, 57 HTTP-маршрута, 9 контрактов, 18 доменных
+  миксинов леджера, 10 модулей агента, 1569 обычных тестов + 199 боевых. Три языка.
 - **Что выключено флагами:** ончейн-рынки (ERC-1155) и gasless-кошельки (ERC-4337).
   Код есть, деплой на mainnet — нет.
 - **Что приносит деньги сегодня:** ровно одна строка — комиссия 1% с вывода.
@@ -120,7 +120,7 @@ The catalog is plain data in `bot/commands_catalog.py`, read by both the bot (wh
 wraps it into `BotCommand`) and the web process (which publishes it through
 `/api/info`), so the menu and the website cannot drift apart.
 
-### 4.2 Web and Mini App — 53 HTTP routes (Live)
+### 4.2 Web and Mini App — 57 HTTP routes (Live)
 
 - **35 routes in `web/server.py`**: the landing page with a working workspace
   (balance, tip, withdraw, markets, bets, create, onchain, history), a slide-over
@@ -142,6 +142,7 @@ wraps it into `BotCommand`) and the web process (which publishes it through
   issues the login-state cookie), `/api/auth/telegram` (the widget callback — a
   refusal 303s to `/?auth=<code>` instead of answering a body to a browser),
   `POST /api/auth/wallet` (sign-in by wallet signature), `/logout`, `/api/me`.
+- **4 routes in `web/x_identity.py`**: X OAuth start, callback, link status and wallet proof.
 - **1 route in `web/frame.py`** — the Farcaster frame contract the Base App feed calls.
 
 Interface rules are enforced by tests, not by review: touch targets ≥ 44 px, no
@@ -307,7 +308,7 @@ data through `bot/ai_data.py` and says that it did.
 
 | Measure | Value |
 | --- | --- |
-| Tests | 1568 ordinary + 199 production (rendered-page and live-site gates) |
+| Tests | 1569 ordinary + 199 production (rendered-page and live-site gates) |
 | Languages | ru / en / zh, two independent catalogs, key sets gated equal |
 | Ledger domain mixins | 18 (every base of `Ledger` in `bot/ledger/__init__.py`) |
 | Agent modules | 10 (`git ls-files agent/*.py`) |
@@ -503,7 +504,7 @@ repository today):
    attestations when configured (local audit records otherwise), which also
    sells its analysis through the same paywall rail.
 6. Published solvency across six liability categories, an append-only audit trail,
-   and 1568 + 199 tests including structural gates that fail the build when a
+   and 1569 + 199 tests including structural gates that fail the build when a
    documented claim stops being true.
 7. Three languages, with the Mini App as the primary mobile surface.
 
@@ -574,7 +575,7 @@ Every internal figure above can be re-measured from a clean checkout:
 # command inventory (47 commands, 7 groups)
 python -c "import ast,pathlib,collections;t=ast.parse(pathlib.Path('bot/commands_catalog.py').read_text(encoding='utf-8-sig'));r=[ast.literal_eval(e) for n in ast.walk(t) if isinstance(n,ast.Assign) and getattr(n.targets[0],'id','')=='BOT_COMMAND_SPECS' for e in n.value.elts];print(len(r),dict(collections.Counter(x[2] for x in r)))"
 
-# HTTP routes — every module under web/ that carries them (35 + 12 + 5 + 1)
+# HTTP routes — every module under web/ that carries them (35 + 12 + 5 + 1 + 4)
 python -X utf8 -c "import re,pathlib;n=[(p.as_posix(),len(re.findall(r'@(?:app|router)\.(get|post|put|delete)\(',p.read_text(encoding='utf-8-sig')))) for p in sorted(pathlib.Path('web').glob('*.py'))];print([x for x in n if x[1]],sum(c for _,c in n))"
 
 # the only platform revenue line
@@ -592,8 +593,8 @@ Lines of code: every file `git ls-files` reports with one of `.py .sol .js .css
 .html .sh .ps1`, counted as `len(splitlines())` and grouped by top-level directory
 — so the vendored `contracts/lib/` (a `.gitkeep` in git) never enters, and neither
 does a scratch file `.gitignore` keeps out of the clone. Measured this way the tree
-is **85,313** lines: tests 41,228 · bot 20,822 · web 12,832 · scripts 2,907 ·
-contracts 2,649 · agent 1,636 · alembic 1,462 · deploy 1,373 · functions 348 ·
+is **85,736** lines: tests 41,310 · bot 20,862 · web 13,115 · scripts 2,907 ·
+contracts 2,649 · agent 1,636 · alembic 1,480 · deploy 1,373 · functions 348 ·
 script 56 (the one Foundry deploy script at the repository root).
 
 Live configuration is published by the origin itself: `GET /api/info` (chain,

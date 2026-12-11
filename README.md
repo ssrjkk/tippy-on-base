@@ -336,6 +336,7 @@ agent/                  autonomous market-maker: news → LLM → markets, EAS a
 web/
 ├─ server.py            FastAPI: public API, proof-of-reserves, x402 endpoints
 ├─ auth.py              Telegram OAuth, session cookies, rate limiting
+├─ x_identity.py        Optional X OAuth and wallet proof
 ├─ mini.py              Mini App: balance, tip, deposit, withdraw, markets
 ├─ refusals.py          Refusal sentences, in the language the caller reads
 ├─ x402.py              x402 handshake: invoice → verify → replay-proof credit
@@ -363,7 +364,7 @@ tests/                  real Postgres, real dispatcher, real crypto, local EVM
 
 ```bash
 python -m ruff check bot web tests deploy agent scripts alembic
-python -m pytest -q -m "not production"   # 1568 tests (1 skipped in CI)
+python -m pytest -q -m "not production"   # 1569 tests (1 skipped in CI)
 ```
 
 Tests need a PostgreSQL 16 on `localhost:5432` with a `tipbot` role (password

@@ -52,6 +52,7 @@ from web.mini import SHARE_IMAGE, public_base_url
 from web.mini import router as mini_router
 from web.refusals import lang_of, refuse
 from web.x402 import x402_info, x402_paywall, x402_tip
+from web.x_identity import router as x_identity_router
 
 _ENABLE_OPENAPI: bool = os.environ.get('ENABLE_OPENAPI', '0') == '1'
 
@@ -75,6 +76,7 @@ app = FastAPI(title='Tippy API', version='1.1.0',
 app.include_router(tg_webhook)
 app.include_router(frame_router)
 app.include_router(auth_router)
+app.include_router(x_identity_router)
 app.include_router(mini_router)
 
 

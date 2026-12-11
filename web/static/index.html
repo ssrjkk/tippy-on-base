@@ -154,6 +154,7 @@ X-PAYMENT → 200 OK</pre>
               <div id="walletChoices"></div>
               <button class="btn btn-ghost btn-full" id="walletPickerCancel" type="button">Отмена</button>
             </div>
+            <button class="btn btn-ghost btn-full" type="button" id="xWalletStart" hidden>Войти через X и кошелёк</button>
             <div class="msg" id="connectMsg" role="status"></div>
           </div>
 
@@ -214,6 +215,11 @@ X-PAYMENT → 200 OK</pre>
               </div>
               <div class="wallet">
                 <div class="wallet-row"><span>Привязанный кошелёк</span><b class="mono" id="linkedAddress">—</b></div>
+                <div class="wallet-row" id="xLinkRow" hidden>
+                  <span id="xLinkLabel">Аккаунт X</span>
+                  <button class="btn btn-ghost btn-sm" type="button" id="xLinkStart" hidden>Привязать X</button>
+                </div>
+                <p id="xLinkMsg" class="msg" role="status"></p>
                 <div class="wallet-row"><span>Язык сообщений бота</span></div>
                 <div class="amount-chips">
                   <button class="amount-chip" data-act="setLang" data-lang="ru">Русский</button>
