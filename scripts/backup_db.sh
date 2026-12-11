@@ -4,6 +4,7 @@
 # Requires: pg_dump, DATABASE_URL or .env with DATABASE_URL
 
 set -euo pipefail
+umask 077
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
@@ -17,8 +18,8 @@ if ! pg_path_probe pg_dump; then
     exit 1
 fi
 
-# Load .env if present
-if [ -f "$PROJECT_ROOT/.env" ]; then
+# Use .env only as a fallback; an explicit restore/backup target wins.
+if [ -z "${DATABASE_URL:-}" ] && [ -f "$PROJECT_ROOT/.env" ]; then
     set -a
     source "$PROJECT_ROOT/.env"
     set +a

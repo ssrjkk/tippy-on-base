@@ -57,6 +57,119 @@ jobs:
       - name: Compile every module
         run: python -m compileall -q bot web deploy agent
 
+  container-smoke:
+    name: Container smoke (isolated Postgres)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Build the deploy image
+        run: docker build -t tippy-smoke .
+      - name: Check migrations, HTTP, restart, and restore without network egress
+        shell: bash
+        run: |
+          set -euo pipefail
+          db_pass="$(openssl rand -hex 24)"
+          docker pull postgres:16-alpine@sha256:cf78e76683b9ca8c5733cbbdce6c9262b45b6767934dd0a95e671f9a0fc20685
+          docker network create --internal tippy-smoke
+          docker run -d --name tippy-smoke-db --network tippy-smoke \
+            -e POSTGRES_USER=tippy -e "POSTGRES_PASSWORD=$db_pass" -e POSTGRES_DB=tippy \
+            postgres:16-alpine@sha256:cf78e76683b9ca8c5733cbbdce6c9262b45b6767934dd0a95e671f9a0fc20685
+          for attempt in {1..30}; do
+            if docker exec tippy-smoke-db pg_isready -h 127.0.0.1 -U tippy; then break; fi
+            test "$attempt" -lt 30
+            sleep 2
+          done
+          docker run -d --name tippy-smoke-app --network tippy-smoke \
+            -e "DATABASE_URL=postgresql://tippy:$db_pass@tippy-smoke-db:5432/tippy" \
+            -e BOT_TOKEN=1:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi \
+            -e "HOT_WALLET_KEY=0x$(openssl rand -hex 32)" \
+            -e "WALLET_ENC_KEY=$(openssl rand -hex 32)" -e "SECRET_KEY=$(openssl rand -hex 32)" \
+            -e BASE_RPC_URL=http://127.0.0.1:1 -e AGENT_TG_ID=0 -e X402_ENABLED=0 \
+            -e SMART_WALLET_ENABLED=0 -e CREATE2_SAFE_DEPOSITS=0 \
+            tippy-smoke --web-only
+
+          probe() {
+            local container="${1:-tippy-smoke-app}" expected_users="${2:-0}"
+            for attempt in {1..45}; do
+              if docker exec -i -e "EXPECTED_USERS=$expected_users" "$container" python - <<'PY_PROBE'
+          import json
+          import os
+          from urllib.request import urlopen
+
+          origin = "http://127.0.0.1:8000"
+          with urlopen(origin + "/api/health", timeout=8) as response:
+              assert response.headers.get_content_type() == "application/json"
+              payload = json.load(response)
+              assert payload.get("status") == payload.get("db") == "ok", payload
+          with urlopen(origin + "/api/stats", timeout=5) as response:
+              assert json.load(response)["users"] == int(os.environ["EXPECTED_USERS"])
+          for suffix in ("/", "/app"):
+              with urlopen(origin + suffix, timeout=5) as response:
+                  assert response.headers.get_content_type() == "text/html"
+                  assert b"Tippy" in response.read()
+          PY_PROBE
+              then return 0; fi
+              test "$attempt" -lt 45 || return 1
+              sleep 2
+            done
+          }
+          probe
+          revision="$(docker exec tippy-smoke-db psql -U tippy -d tippy -Atc 'SELECT version_num FROM alembic_version')"
+          test -n "$revision"
+          docker restart tippy-smoke-app
+          probe
+          test "$revision" = "$(docker exec tippy-smoke-db psql -U tippy -d tippy -Atc 'SELECT version_num FROM alembic_version')"
+
+          docker exec tippy-smoke-db psql -U tippy -d tippy -v ON_ERROR_STOP=1 \
+            -c "INSERT INTO users (tg_id, username) VALUES (99990001, 'synthetic_restore_user')"
+          docker exec tippy-smoke-db createdb -U tippy tippy_restore
+          docker exec tippy-smoke-db mkdir -p /tmp/tippy-drill/scripts
+          docker cp scripts/. tippy-smoke-db:/tmp/tippy-drill/scripts/
+          # Deliberately invalid fallback: both scripts must honor the explicit target.
+          docker exec tippy-smoke-db bash -c 'printf "DATABASE_URL=postgresql://invalid@127.0.0.1:1/wrong_target\n" > /tmp/tippy-drill/.env'
+          docker exec -e "DATABASE_URL=postgresql://tippy:$db_pass@127.0.0.1:5432/tippy" tippy-smoke-db \
+            bash /tmp/tippy-drill/scripts/backup_db.sh /tmp/tippy-drill/backups
+          archive="$(docker exec tippy-smoke-db find /tmp/tippy-drill/backups -name 'tipbot_*.sql.gz')"
+          test -n "$archive"
+          printf 'yes\n' | docker exec -i -e "DATABASE_URL=postgresql://tippy:$db_pass@127.0.0.1:5432/tippy_restore" \
+            tippy-smoke-db bash /tmp/tippy-drill/scripts/restore_db.sh "$archive"
+          test "$(docker exec tippy-smoke-db psql -U tippy -d tippy_restore -Atc 'SELECT version_num FROM alembic_version')" = "$revision"
+          test "$(docker exec tippy-smoke-db psql -U tippy -d tippy_restore -Atc 'SELECT username FROM users WHERE tg_id=99990001')" = synthetic_restore_user
+          docker run -d --name tippy-smoke-restored --network tippy-smoke \
+            -e "DATABASE_URL=postgresql://tippy:$db_pass@tippy-smoke-db:5432/tippy_restore" \
+            -e BOT_TOKEN=1:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi \
+            -e "HOT_WALLET_KEY=0x$(openssl rand -hex 32)" \
+            -e "WALLET_ENC_KEY=$(openssl rand -hex 32)" -e "SECRET_KEY=$(openssl rand -hex 32)" \
+            -e BASE_RPC_URL=http://127.0.0.1:1 -e AGENT_TG_ID=0 -e X402_ENABLED=0 \
+            -e SMART_WALLET_ENABLED=0 -e CREATE2_SAFE_DEPOSITS=0 \
+            tippy-smoke --web-only
+          probe tippy-smoke-restored 1
+      - name: Inspect failed smoke
+        if: failure()
+        run: |
+          docker ps -a
+          if docker container inspect tippy-smoke-app >/dev/null 2>&1; then
+            docker logs --tail 60 tippy-smoke-app
+          fi
+          if docker container inspect tippy-smoke-restored >/dev/null 2>&1; then
+            docker logs --tail 60 tippy-smoke-restored
+          fi
+          if docker container inspect tippy-smoke-db >/dev/null 2>&1; then
+            docker logs --tail 30 tippy-smoke-db
+          fi
+      - name: Clean up
+        if: always()
+        run: |
+          for container in tippy-smoke-app tippy-smoke-restored tippy-smoke-db; do
+            if docker container inspect "$container" >/dev/null 2>&1; then
+              docker rm -f "$container"
+            fi
+          done
+          if docker network inspect tippy-smoke >/dev/null 2>&1; then
+            docker network rm tippy-smoke
+          fi
+
   test:
     name: Tests (pytest)
     runs-on: ubuntu-24.04

@@ -11,8 +11,8 @@ PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 # shellcheck source=./pg_env.sh
 source "$SCRIPT_DIR/pg_env.sh"
 
-# Load .env if present
-if [ -f "$PROJECT_ROOT/.env" ]; then
+# Use .env only as a fallback; an explicit restore/backup target wins.
+if [ -z "${DATABASE_URL:-}" ] && [ -f "$PROJECT_ROOT/.env" ]; then
     set -a
     source "$PROJECT_ROOT/.env"
     set +a
