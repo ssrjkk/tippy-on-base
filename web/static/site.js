@@ -883,7 +883,7 @@
     async function startX(mode, button, message) {
       button.disabled = true;
       try {
-        var result = await post('/api/auth/x/start?mode=' + mode, {});
+        var result = await post('/api/auth/x/start', { mode: mode });
         var url = new URL(result.authorization_url);
         if (url.origin !== 'https://x.com' || url.pathname !== '/i/oauth2/authorize') {
           throw new Error('Не удалось открыть авторизацию X.');
@@ -921,9 +921,11 @@
   async function refreshXIdentity() {
     try {
       var result = await api('/api/auth/x/status');
-      $('xWalletStart').hidden = !result.enabled;
-      $('xLinkRow').hidden = !result.enabled;
-      $('xLinkStart').hidden = !result.enabled || result.linked || !me?.linked_address;
+      if (!result.enabled) return;
+      $('xWalletStart').hidden = false;
+      $('xLinkRow').hidden = false;
+      if (result.linked || !me?.linked_address) $('xLinkStart').hidden = true;
+      else $('xLinkStart').hidden = false;
       $('xLinkLabel').textContent = result.linked ? 'Аккаунт X привязан' : 'Аккаунт X';
     } catch (_) {
       // Optional feature: it must not block Telegram or standard wallet login.

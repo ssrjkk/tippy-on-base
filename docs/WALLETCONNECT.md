@@ -20,4 +20,4 @@ signature, not an on-chain transfer.
 
 WalletConnect SDK licensing: ship the generated notices and
 `walletconnect-license.txt` together with the bundle. Powered by WalletConnect.
-See [the Reown Ethereum Provider documentation](https://docs.reown.com/advanced/providers/ethereum).
+See [the Reown Universal Provider documentation](https://docs.reown.com/advanced/providers/universal).

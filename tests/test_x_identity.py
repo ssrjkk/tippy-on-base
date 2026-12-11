@@ -23,7 +23,7 @@ def _browser(tg_id=None):
 
 
 def _start(browser, mode):
-    r = browser.post(AUTH + 'start', params={'mode': mode}, headers=ORIGIN)
+    r = browser.post(AUTH + 'start', json={'mode': mode}, headers=ORIGIN)
     assert r.status_code == 200, r.text
     url = urlsplit(r.json()['authorization_url'])
     params = parse_qs(url.query)
@@ -60,8 +60,8 @@ def test_x_wallet_requires_both_factors_and_existing_link(ledger, monkeypatch):
         assert ledger.confirm_link(tg_id, account.address, ledger.new_link_nonce(tg_id, account.address))
 
     linked = _browser(883001)
-    assert linked.post(AUTH + 'start', headers={'Origin': 'https://elsewhere.invalid'}).status_code == 403
-    assert _browser().post(AUTH + 'start', headers=ORIGIN).status_code == 401
+    assert linked.post(AUTH + 'start', headers={'Origin': 'https://elsewhere.invalid'}, json={}).status_code == 403
+    assert _browser().post(AUTH + 'start', headers=ORIGIN, json={}).status_code == 401
     state = _start(linked, 'link')
     assert _callback(_browser(883001), state) == 'expired'
     provider.assert_not_called()
