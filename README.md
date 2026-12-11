@@ -336,6 +336,7 @@ agent/                  autonomous market-maker: news → LLM → markets, EAS a
 web/
 ├─ server.py            FastAPI: public API, proof-of-reserves, x402 endpoints
 ├─ auth.py              Telegram OAuth, session cookies, rate limiting
+├─ x_identity.py        Optional X OAuth and wallet proof
 ├─ mini.py              Mini App: balance, tip, deposit, withdraw, markets
 ├─ refusals.py          Refusal sentences, in the language the caller reads
 ├─ x402.py              x402 handshake: invoice → verify → replay-proof credit

@@ -14,6 +14,7 @@ from urllib.parse import urlencode, urlsplit
 import httpx
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse
+from pydantic import BaseModel
 
 from bot import config
 from bot.ledger import async_ledger as ledger
@@ -28,7 +29,7 @@ PROOF_COOKIE = 'tippy_x_wallet_proof'
 PREFIX = '/api/auth/x'
 CALLBACK = PREFIX + '/callback'
 TTL = 300
-router = APIRouter(prefix=PREFIX, include_in_schema=False)
+router = APIRouter(prefix=PREFIX)
 
 
 @dataclass(frozen=True)
@@ -116,8 +117,13 @@ async def status(request: Request):
     return {'enabled': enabled, 'linked': enabled and tg_id is not None and await ledger.has_x_identity(tg_id)}
 
 
+class XStart(BaseModel):
+    mode: str = 'link'
+
+
 @router.post('/start')
-async def start(request: Request, mode: str = 'link'):
+async def start(request: Request, body: XStart):
+    mode = body.mode
     app = settings()
     if app is None:
         raise HTTPException(404, 'X is not configured.')
