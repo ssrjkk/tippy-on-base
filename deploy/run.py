@@ -65,12 +65,15 @@ async def _start_web_server(stop: asyncio.Event | None = None) -> None:
         waiter = asyncio.create_task(stop.wait())
         serve = asyncio.create_task(uvi.serve())
         try:
-            await asyncio.wait([serve, waiter], return_when=asyncio.FIRST_COMPLETED)
+            await asyncio.wait((serve, waiter), return_when=asyncio.FIRST_COMPLETED)
+            if not serve.done():
+                uvi.should_exit = True
+            await serve  # A completed task can still hold a startup exception.
         finally:
             waiter.cancel()
             if not serve.done():
-                uvi.should_exit = True
-                await asyncio.gather(serve, waiter, return_exceptions=True)
+                serve.cancel()
+            await asyncio.gather(serve, waiter, return_exceptions=True)
         return
     await uvi.serve()
 
@@ -226,6 +229,35 @@ async def _start_bot_polling(stop: asyncio.Event | None = None) -> None:
             log.warning("ledger close failed", exc_info=True)
 
 
+async def _supervise(stop: asyncio.Event, **services: Coroutine[Any, Any, None]) -> None:
+    """End a partially alive deployment and let its process manager restart it."""
+    workers = {asyncio.create_task(coro, name=name): name for name, coro in services.items()}
+    waiter = asyncio.create_task(stop.wait())
+    failed = None
+    try:
+        done, _ = await asyncio.wait((*workers, waiter), return_when=asyncio.FIRST_COMPLETED)
+        if not stop.is_set():
+            failed = next(workers[task] for task in workers if task in done)
+        stop.set()
+        _, pending = await asyncio.wait(workers, timeout=8)
+        if pending:
+            failed = failed or ", ".join(sorted(workers[task] for task in pending))
+        for task in pending:
+            task.cancel()
+        for name, result in zip(workers.values(), await asyncio.gather(*workers, return_exceptions=True)):
+            if isinstance(result, Exception):
+                raise RuntimeError(f"{name} exited with an error") from result
+        if failed:
+            raise RuntimeError(f"{failed} stopped unexpectedly or did not shut down")
+    finally:
+        stop.set()
+        waiter.cancel()
+        for task in workers:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*workers, waiter, return_exceptions=True)
+
+
 async def _run_combined() -> None:
     """Run bot polling + web server concurrently in one process."""
     log.info("=== COMBINED MODE: bot + web server ===")
@@ -255,13 +287,8 @@ async def _run_combined() -> None:
             pass  # Windows doesn't support add_signal_handler
 
     try:
-        await asyncio.gather(
-            _start_bot_polling(stop),
-            _start_web_server(stop),
-        )
+        await _supervise(stop, telegram=_start_bot_polling(stop), http=_start_web_server(stop))
     finally:
-        if not stop.is_set():
-            stop.set()
         log.info("combined runner stopped")
 
 
