@@ -38,30 +38,81 @@ jobs:
           python-version: '3.12'
           cache: 'pip'
 
+      - name: Verify live edge and backend readiness
+        if: github.event_name != 'workflow_dispatch' || github.event.inputs.expect_down != 'true'
+        env:
+          PROD_URL: https://tippy-egi.pages.dev
+        run: |
+          python - <<'PY'
+          import http.client
+          import json
+          import os
+          import urllib.error
+          import urllib.request
+
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  return None
+
+          opener = urllib.request.build_opener(NoRedirect())
+          root = os.environ["PROD_URL"].rstrip("/")
+          checks = []
+          for path in ("/", "/api/health"):
+              code = "unreachable"
+              result = "request did not complete"
+              accept = "application/json" if path == "/api/health" else "text/html"
+              request = urllib.request.Request(
+                  root + path, headers={"User-Agent": "tippy-health-check/1.0", "Accept": accept}
+              )
+              try:
+                  with opener.open(request, timeout=10) as response:
+                      code = response.status
+                      if code != 200:
+                          result = "expected HTTP 200"
+                      elif response.headers.get("X-Tippy-Demo-Mode", "").strip().lower() in {"true", "1"}:
+                          result = "demo response is not production readiness"
+                      elif path == "/":
+                          result = "ok"
+                      elif response.headers.get_content_type() != "application/json":
+                          result = "expected application/json from API origin"
+                      else:
+                          body = response.read(65_537)
+                          if len(body) > 65_536:
+                              result = "health response too large"
+                          else:
+                              try:
+                                  data = json.loads(body)
+                              except ValueError:
+                                  result = "invalid health JSON"
+                              else:
+                                  if not isinstance(data, dict) or data.get("status") != "ok" or data.get("db") != "ok":
+                                      result = "health status or database is not ok"
+                                  else:
+                                      result = "ok"
+              except urllib.error.HTTPError as error:
+                  code, result = error.code, "expected HTTP 200"
+              except (OSError, http.client.HTTPException):
+                  pass
+              checks.append((path, code, result))
+
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              print("## Live edge and backend readiness\n", file=summary)
+              print("| Path | HTTP | Result |\n| --- | --- | --- |", file=summary)
+              for path, code, result in checks:
+                  print(f"| `{path}` | {code} | {result} |", file=summary)
+              print(file=summary)
+
+          if any(result != "ok" for _, _, result in checks):
+              raise SystemExit("Tippy production readiness preflight failed")
+          PY
+
       - name: Install dependencies
+        if: github.event_name != 'workflow_dispatch' || github.event.inputs.expect_down != 'true'
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements-dev.txt
           pip install pytest-playwright
           playwright install chromium
-
-      - name: Record what the edge serves
-        env:
-          PROD_URL: https://tippy-egi.pages.dev
-        run: |
-          {
-            echo "## Live edge (both paths must answer 200)"
-            echo ""
-            echo "| Path | HTTP |"
-            echo "| --- | --- |"
-            for path in / /api/health; do
-              if ! code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "${PROD_URL}${path}"); then
-                code="unreachable"
-              fi
-              echo "| \`${path}\` | ${code} |"
-            done
-            echo ""
-          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Run Production Validation Tests
         if: github.event_name != 'workflow_dispatch' || github.event.inputs.expect_down != 'true'
