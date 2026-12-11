@@ -304,6 +304,7 @@
   }
 
   async function boot() {
+    wireConnect();
     initHeroCanvas();
     reportLoginFailure();
     // The session cookie is HttpOnly, so the server renders whether there is
@@ -314,16 +315,18 @@
     if (!ok) ok = (await telegramAutoAuth()) && await probeMe();
     if (!ok) {
       signedOut();
-      wireConnect();
       return;
     }
     await afterSignIn();
-    wireConnect();
-    wireWorkspace();
-    wireCreateOptions();
   }
 
+  var workspaceWired = false;
   async function afterSignIn() {
+    if (!workspaceWired) {
+      wireWorkspace();
+      wireCreateOptions();
+      workspaceWired = true;
+    }
     $('connect').hidden = true;
     $('workspace').hidden = false;
     renderAuthArea();
@@ -871,17 +874,109 @@
 
   /* ---------- connect ---------- */
 
-  function wireConnect() {
-    // Nothing persistent: the wallet flow is a single signed message.
+  var announcedWallets = new Map();
+  var walletLoginPending = false;
+  var walletDiscoveryTimer = 0;
+
+  function walletProvider(candidate) {
+    return candidate && typeof candidate.request === 'function';
   }
 
-  async function walletLogin() {
-    if (!window.ethereum) {
-      return showError('connectMsg', 'EVM-кошелёк не найден — установите MetaMask или войдите через Telegram.');
-    }
+  function walletChoices() {
+    var choices = Array.from(announcedWallets.values());
+    var injected = window.ethereum;
+    var legacy = Array.isArray(injected?.providers) && injected.providers.length
+      ? injected.providers.slice(0, 20)
+      : [injected];
+    legacy.forEach(function (provider) {
+      if (!walletProvider(provider) || choices.some(function (entry) { return entry.provider === provider; })) return;
+      var name = provider.isCoinbaseWallet ? 'Coinbase Wallet'
+        : provider.isMetaMask ? 'MetaMask' : 'Кошелёк в браузере';
+      choices.push({ name: name, provider: provider });
+    });
+    return choices;
+  }
+
+  function hideWalletPicker(restoreFocus) {
+    $('walletPicker').hidden = true;
+    $('walletLoginButton').setAttribute('aria-expanded', 'false');
+    if (restoreFocus) $('walletLoginButton').focus();
+  }
+
+  function showWalletPicker(choices, focusFirst) {
+    var picker = $('walletPicker');
+    var list = $('walletChoices');
+    var oldFocus = document.activeElement;
+    var previous = Array.from(list.children).findIndex(function (button) { return button === oldFocus; });
+    list.replaceChildren();
+    choices.forEach(function (entry, index) {
+      var choice = document.createElement('button');
+      choice.type = 'button';
+      choice.className = 'btn btn-ghost btn-full';
+      var duplicate = choices.some(function (other, i) { return i !== index && other.name === entry.name; });
+      // Provider labels are text only. Never parse or load the announced icon.
+      choice.textContent = entry.name + (duplicate ? ' (' + (index + 1) + ')' : '');
+      choice.addEventListener('click', function () { walletLogin(entry.provider); });
+      list.appendChild(choice);
+    });
+    picker.hidden = false;
+    $('walletLoginButton').setAttribute('aria-expanded', 'true');
+    if (focusFirst || previous >= 0) list.children[Math.min(Math.max(previous, 0), choices.length - 1)]?.focus();
+  }
+
+  function wireConnect() {
+    $('walletLoginButton').addEventListener('click', openWalletLogin);
+    $('walletPickerCancel').addEventListener('click', function () { hideWalletPicker(true); });
+    $('walletPicker').addEventListener('keydown', function (event) {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        hideWalletPicker(true);
+      }
+    });
+    window.addEventListener('eip6963:announceProvider', function (event) {
+      var entry = event.detail;
+      var uuid = entry?.info?.uuid;
+      var name = entry?.info?.name;
+      if (typeof uuid !== 'string' || !uuid || uuid.length > 80 ||
+          typeof name !== 'string' || !name.trim() || !walletProvider(entry.provider) ||
+          announcedWallets.has(uuid) || announcedWallets.size >= 20) return;
+      if (Array.from(announcedWallets.values()).some(function (wallet) { return wallet.provider === entry.provider; })) return;
+      announcedWallets.set(uuid, { name: name.trim().slice(0, 80), provider: entry.provider });
+      if (walletDiscoveryTimer) {
+        window.clearTimeout(walletDiscoveryTimer);
+        walletDiscoveryTimer = 0;
+        clearMsg('connectMsg');
+        showWalletPicker(walletChoices(), true);
+      } else if (!$('walletPicker').hidden && !walletLoginPending) {
+        showWalletPicker(walletChoices(), false);
+      }
+    });
+    window.dispatchEvent(new Event('eip6963:requestProvider'));
+  }
+
+  function openWalletLogin() {
+    if (walletLoginPending || walletDiscoveryTimer) return;
     clearMsg('connectMsg');
+    window.dispatchEvent(new Event('eip6963:requestProvider'));
+    var choices = walletChoices();
+    if (announcedWallets.size || choices.length > 1) return showWalletPicker(choices, true);
+    if (choices.length === 1) return walletLogin(choices[0].provider);
+    walletDiscoveryTimer = window.setTimeout(function () {
+      walletDiscoveryTimer = 0;
+      showError('connectMsg', 'EVM-кошелёк не найден — откройте сайт в браузере с кошельком или войдите через Telegram.');
+    }, 180);
+  }
+
+  async function walletLogin(provider) {
+    if (walletLoginPending) return;
+    walletLoginPending = true;
+    var trigger = $('walletLoginButton');
+    trigger.setAttribute('aria-busy', 'true');
+    hideWalletPicker(false);
+    clearMsg('connectMsg');
+    showOk('connectMsg', 'Подтвердите вход в окне кошелька.');
     try {
-      var accounts = await window.ethereum.request({ method: 'eth_requestAccounts' });
+      var accounts = await provider.request({ method: 'eth_requestAccounts' });
       var addr = accounts[0];
       if (!addr) throw new Error('кошелёк не вернул адрес');
       var nonceBytes = window.crypto.getRandomValues(new Uint8Array(16));
@@ -890,14 +985,19 @@
       }).join('');
       var message = 'Tippy login\nAddress: ' + addr + '\nNonce: ' + nonce
         + '\nExpires: ' + Math.floor(Date.now() / 1000 + 600);
-      var signature = await window.ethereum.request({
+      var signature = await provider.request({
         method: 'personal_sign', params: [message, addr],
       });
       await post('/api/auth/wallet', { address: addr, message: message, signature: signature });
+      if (!(await probeMe())) throw new Error('Сеанс не открылся. Попробуйте ещё раз или войдите через Telegram.');
       showOk('connectMsg', 'Кошелёк подтверждён, загружаю кабинет.');
       await afterSignIn();
     } catch (e) {
-      showError('connectMsg', e.code === 4001 ? 'Подпись отклонена в кошельке.' : e.message);
+      showError('connectMsg', Number(e?.code) === 4001 ? 'Запрос отклонён в кошельке.' : (e?.message || 'Не удалось войти через кошелёк.'));
+      trigger.focus();
+    } finally {
+      walletLoginPending = false;
+      trigger.removeAttribute('aria-busy');
     }
   }
 
@@ -934,7 +1034,6 @@
       var el = e.target.closest('[data-act]');
       if (!el) return;
       var act = el.dataset.act;
-      if (act === 'walletLogin') return walletLogin();
       if (act === 'toggleTheme') return;      // handled by the theme script
       if (!me) return;
       if (act === 'tab') return switchTab(el.dataset.tab);
