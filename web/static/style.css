@@ -222,19 +222,20 @@ h6 { font-size: var(--t-small); }
 /* Scroll-reveal: elements start hidden and animate in when they enter the viewport.
    Inspired by base.org's scroll-triggered entrances — the page feels alive as you
    scroll, with each section fading up into view. */
-.reveal {
+.reveal.reveal-observed {
   opacity: 0;
-  transform: translateY(24px);
-  transition: opacity 0.6s var(--ease), transform 0.6s var(--ease);
+  transform: translateY(14px);
+  transition: opacity 0.5s var(--ease), transform 0.5s var(--ease);
 }
-.reveal.is-visible {
+.reveal.is-visible,
+.reveal.reveal-observed:focus-within {
   opacity: 1;
   transform: none;
 }
 /* Staggered children: when a parent has `.reveal-stagger`, each child animates in
    sequence with an increasing delay. This creates a cascading effect for lists and
    grids, like the market cards or stat rows. */
-.reveal-stagger > * {
+.reveal-stagger.reveal-observed > * {
   opacity: 0;
   transform: translateX(-16px);
   transition: opacity 0.5s var(--ease), transform 0.5s var(--ease);
@@ -249,7 +250,8 @@ h6 { font-size: var(--t-small); }
 .reveal-stagger.is-visible > *:nth-child(8) { transition-delay: 0.4s; }
 .reveal-stagger.is-visible > *:nth-child(9) { transition-delay: 0.45s; }
 .reveal-stagger.is-visible > *:nth-child(10) { transition-delay: 0.5s; }
-.reveal-stagger.is-visible > * {
+.reveal-stagger.is-visible > *,
+.reveal-stagger.reveal-observed:focus-within > * {
   opacity: 1;
   transform: none;
 }
@@ -272,7 +274,7 @@ h6 { font-size: var(--t-small); }
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
-  .reveal, .reveal-stagger > * { opacity: 1; transform: none; }
+  .reveal.reveal-observed, .reveal-stagger.reveal-observed > * { opacity: 1; transform: none; }
 }
 
 /* ---------- Base Mark (logo) ---------- */
@@ -354,10 +356,6 @@ h6 { font-size: var(--t-small); }
 
 /* ---------- Main ---------- */
 main { max-width: 1240px; margin: 0 auto; padding: 24px; }
-
-/* ---------- Reveal on Scroll ---------- */
-.js .reveal { opacity: 0; transform: translateY(14px); transition: opacity 0.5s var(--ease), transform 0.5s var(--ease); }
-.js .reveal.is-visible { opacity: 1; transform: none; }
 
 /* ---------- Eyebrow: the Base micro-label ---------- */
 .eyebrow {
@@ -951,7 +949,6 @@ main { max-width: 1240px; margin: 0 auto; padding: 24px; }
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
-  .js .reveal { opacity: 1; transform: none; }
   html { scroll-behavior: auto; }
 }
 
@@ -963,7 +960,7 @@ main { max-width: 1240px; margin: 0 auto; padding: 24px; }
   /* Reveal only un-hides a section once it scrolls into the viewport, and
      printing never scrolls — without this, everything below the fold prints
      as blank paper. */
-  .js .reveal { opacity: 1; transform: none; }
+  .reveal.reveal-observed, .reveal-stagger.reveal-observed > * { opacity: 1; transform: none; }
 }
 
 /* ---------- Atoms ---------- */
