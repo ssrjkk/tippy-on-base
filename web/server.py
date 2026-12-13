@@ -17,7 +17,7 @@ import time
 from html import escape as _esc
 from html import unescape as _unesc
 from pathlib import Path
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exception_handlers import request_validation_exception_handler
@@ -1187,10 +1187,9 @@ def _static_page(page: str, request: Request | None = None, *, path: str,
     """Serve a static page with the running config and the document's own
     identity rendered into it.
 
-    ``t.me/TIPBOT_USERNAME`` shipped in the HTML is a link that 404s for anyone
-    whose scripts have not replaced it yet, so the real name is substituted
-    here. Network and USDC labels stay on /api/info — only the running config
-    knows those.
+    The public landing ships a working default Telegram link even when served
+    as static HTML. FastAPI applies the local bot name to those marked links;
+    the remaining templates still use their legacy username placeholder.
 
     ``__SIGNED_IN__`` is the session cookie seen from the server. The scripts
     cannot read it (HttpOnly) and probing ``/api/me`` with it missing answers
@@ -1208,6 +1207,12 @@ def _static_page(page: str, request: Request | None = None, *, path: str,
     html = (STATIC / page).read_text(encoding='utf-8')
     for marker, value in (replacements or {}).items():
         html = html.replace(marker, value)
+    if page == 'index.html' and config.BOT_USERNAME:
+        bot_handle = quote(config.BOT_USERNAME, safe='')
+        html = html.replace(
+            'href="https://t.me/tippy_on_base_bot" data-tg-link',
+            f'href="https://t.me/{bot_handle}" data-tg-link',
+        )
     html = html.replace('__BOT_USERNAME__', config.BOT_USERNAME)
     html = html.replace('__SIGNED_IN__', '1' if _signed_in(request) else '0')
     html = _document_meta(html, path=path, title=title, description=description,

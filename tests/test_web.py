@@ -978,8 +978,13 @@ def test_market_detail_include_backers(client, ledger):
 # ---------- static pages: HTML ↔ JS wiring ----------
 
 
-def test_index_page_has_js_wiring(client):
-    html = client.get("/").text
+def test_index_page_has_js_wiring(client, monkeypatch):
+    from bot import config as cfg
+
+    for configured, expected in (("", "tippy_on_base_bot"), ("tippy_staging_bot", "tippy_staging_bot")):
+        monkeypatch.setattr(cfg, "BOT_USERNAME", configured)
+        html = client.get("/").text
+        assert re.findall(r'href="([^"]+)" data-tg-link', html) == [f"https://t.me/{expected}"] * 2
     for needle in (
         "stat-vol30",
         "volume-chart",
