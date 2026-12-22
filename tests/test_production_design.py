@@ -709,7 +709,41 @@ def under_reduced_motion(browser, path, *, theme, viewport, xff):
         page = context.new_page()
         go(page, path)
         page.wait_for_timeout(1500)
-        return page.evaluate(MOTION_JS)
+        state = page.evaluate(MOTION_JS)
+        # Canvas motion is independent of CSS animations. Both screens must
+        # stay clear at rest and after the last highlight has faded.
+        host = page.locator(".balance" if path == "/app" else "#terminal")
+        grid = host.locator("canvas.hero-pointer")
+        assert grid.get_attribute("aria-hidden") == "true"
+        assert grid.evaluate("c => getComputedStyle(c).pointerEvents === 'none'")
+        blank = "c => !c.width || !c.height || !c.getContext('2d').getImageData(0, 0, c.width, c.height).data.some(Boolean)"
+        box = host.bounding_box()
+        page.mouse.move(box["x"] + 12, box["y"] + 12)
+        page.wait_for_timeout(100)
+        assert grid.evaluate(blank), path
+        page.emulate_media(reduced_motion="no-preference")
+        page.wait_for_timeout(800)
+        assert grid.evaluate(blank), path
+        page.mouse.move(box["x"] + 16, box["y"] + 16)
+        page.wait_for_function(
+            "c => c.getContext('2d').getImageData(16, 16, 1, 1).data[3] > 0",
+            arg=grid.element_handle(), timeout=2000,
+        )
+        # The kit layers hits within a cell instead of capping opacity at 0.22.
+        opacity = grid.evaluate("""async c => {
+            const host = c.parentElement;
+            const {left, top} = host.getBoundingClientRect();
+            for (let i = 0; i < 8; i++) {
+                host.dispatchEvent(new PointerEvent('pointermove', {
+                    pointerType: 'mouse', clientX: left + 8 + i, clientY: top + 12
+                }));
+            }
+            await new Promise(resolve => requestAnimationFrame(resolve));
+            return c.getContext('2d').getImageData(16, 16, 1, 1).data[3];
+        }""")
+        assert opacity > 180, (path, opacity)
+        page.wait_for_function(blank, arg=grid.element_handle(), timeout=5000, polling=150)
+        return state
     finally:
         context.close()
 
@@ -2742,9 +2776,10 @@ def test_reduced_motion_leaves_nothing_invisible(browser):
     """`opacity: 0` until a transition reveals it is how the landing animates in.
     Ask for no motion and a sloppy block leaves the sections blank forever: the
     page looks empty and nothing in the console says why."""
-    state = under_reduced_motion(browser, "/", theme="dark", viewport=MOBILE, xff=XFF_POOL[7])
-    assert state["hidden"] == [], f"sections stay hidden without motion: {state['hidden']}"
-    assert state["runningCount"] == 0, json.dumps(state["running"], ensure_ascii=False)
+    for path in ("/", "/app"):
+        state = under_reduced_motion(browser, path, theme="dark", viewport=MOBILE, xff=XFF_POOL[7])
+        assert state["hidden"] == [], f"sections stay hidden without motion: {state['hidden']}"
+        assert state["runningCount"] == 0, json.dumps(state["running"], ensure_ascii=False)
 
 
 # ---------------------------------------------------------------------------
