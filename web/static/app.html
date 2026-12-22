@@ -27,6 +27,7 @@
 </script>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <script src="/chain.js"></script>
+<script defer src="/hero-pointer.js"></script>
 <script>
 /* Theme and the Telegram handshake have to land before first paint: without
    telegram-web-app.js there is no WebApp.initData, so /api/mini/auth never runs
@@ -144,7 +145,9 @@ input,textarea{font-family:inherit;outline:none;color:inherit}
 /* The balance is the number this screen exists to show, so it takes the canvas
    and the whole width instead of a box: an eyebrow above a figure is how the
    landing states a number that carries a page. */
-.balance{padding:4px 0 6px}
+.balance{padding:4px 0 6px;position:relative}
+.balance>.hero-pointer{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.balance>:not(canvas){position:relative}
 /* Rows that belong to one read live inside one frame: the group paints the
    hairlines and the rows paint no border of their own, so a list reads as one
    object with rules between its parts rather than a stack of boxes. Same recipe
@@ -479,6 +482,7 @@ input,textarea{font-family:inherit;outline:none;color:inherit}
     <!-- TAB 0: Wallet -->
     <div class="tab-page active" id="tab0">
       <div class="balance">
+        <canvas class="hero-pointer" aria-hidden="true"></canvas>
         <h2 class="eyebrow" data-i18n="balance">Balance</h2>
         <div class="big-number"><span id="bigBalance">--</span><span class="currency">USDC</span></div>
       </div>
