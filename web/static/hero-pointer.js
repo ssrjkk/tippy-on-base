@@ -23,7 +23,7 @@
 
   function show() {
     canvas.hidden = false;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 2));
     canvas.width = Math.round(canvas.clientWidth * dpr);
     canvas.height = Math.round(canvas.clientHeight * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
