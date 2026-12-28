@@ -14,12 +14,14 @@ from aiogram import Bot, Dispatcher
 from aiogram.client.session.base import BaseSession
 from aiogram.enums import ParseMode
 from aiogram.methods.base import TelegramType
-from aiogram.types import Update
+from aiogram.types import Message, Update
 from conftest import close_market
 
 from bot import handlers
 
 ALICE, BOB = 2001, 2002
+# Telegram reserves date=0 for an InaccessibleMessage, not an editable message.
+FIXTURE_MESSAGE_DATE = 1_700_000_000
 
 
 class RecorderSession(BaseSession):
@@ -64,7 +66,7 @@ class RecorderSession(BaseSession):
             chat = payload.get("chat_id") or 0
             result = {
                 "message_id": 9000,
-                "date": 0,
+                "date": FIXTURE_MESSAGE_DATE,
                 "chat": {"id": chat, "type": "private"},
             }
         response = self.check_response(
@@ -117,7 +119,7 @@ def _message_update(
         "update_id": 1,
         "message": {
             "message_id": message_id,
-            "date": 0,
+            "date": FIXTURE_MESSAGE_DATE,
             "chat": {"id": chat_id, "type": "private", "username": username},
             "from": {
                 "id": user_id,
@@ -148,7 +150,7 @@ def _callback_update(data: str, user_id: int = ALICE, username: str = "alice") -
             "data": data,
             "message": {
                 "message_id": 55,
-                "date": 0,
+                "date": FIXTURE_MESSAGE_DATE,
                 "chat": {"id": -100, "type": "private", "username": username},
                 "from": {"id": 0, "is_bot": True, "first_name": "b"},
                 "text": "menu",
@@ -172,7 +174,7 @@ def _reaction_update(
                 "first_name": "R",
                 "username": username,
             },
-            "date": 0,
+            "date": FIXTURE_MESSAGE_DATE,
             "old_reaction": [],
             "new_reaction": [{"type": "emoji", "emoji": emoji}],
         },
@@ -225,6 +227,12 @@ def test_dispatch_tip_flow(ledger):
     assert ledger.balance(BOB) == Decimal("5.000000")
     sent_to = [p["chat_id"] for n, p in s.calls if n == "sendMessage"]
     assert BOB in sent_to  # recipient notified
+
+
+def test_callback_fixture_is_accessible():
+    update = _callback_update("bal")
+    assert update.callback_query is not None
+    assert isinstance(update.callback_query.message, Message)
 
 
 def test_dispatch_menu_callback_edit(ledger):
