@@ -13,14 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from test_dispatch import (
-    FIXTURE_MESSAGE_DATE,
-    RecorderSession,
-    _callback_update,
-    _message_update,
-    _mk_bot,
-    _mk_dp,
-)
+from test_dispatch import RecorderSession, _callback_update, _message_update, _mk_bot, _mk_dp
 
 from bot import config, i18n
 
@@ -84,7 +77,7 @@ def _group_message(text: str, user_id: int) -> dict:
         "update_id": 11,
         "message": {
             "message_id": 12,
-            "date": FIXTURE_MESSAGE_DATE,
+            "date": 1_700_000_000,
             "chat": {"id": -100123, "type": "group", "title": "ops"},
             "from": {"id": user_id, "is_bot": False, "first_name": "O", "username": "ops"},
             "text": text,
@@ -102,7 +95,7 @@ def _group_callback(data: str, user_id: int) -> dict:
             "data": data,
             "message": {
                 "message_id": 14,
-                "date": FIXTURE_MESSAGE_DATE,
+                "date": 1_700_000_000,
                 "chat": {"id": -100123, "type": "group", "title": "ops"},
                 "from": {"id": 0, "is_bot": True, "first_name": "b"},
                 "text": "panel",
