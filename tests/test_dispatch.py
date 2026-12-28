@@ -64,7 +64,7 @@ class RecorderSession(BaseSession):
             chat = payload.get("chat_id") or 0
             result = {
                 "message_id": 9000,
-                "date": 0,
+                "date": 1_700_000_000,
                 "chat": {"id": chat, "type": "private"},
             }
         response = self.check_response(
@@ -117,7 +117,7 @@ def _message_update(
         "update_id": 1,
         "message": {
             "message_id": message_id,
-            "date": 0,
+            "date": 1_700_000_000,
             "chat": {"id": chat_id, "type": "private", "username": username},
             "from": {
                 "id": user_id,
@@ -148,7 +148,7 @@ def _callback_update(data: str, user_id: int = ALICE, username: str = "alice") -
             "data": data,
             "message": {
                 "message_id": 55,
-                "date": 0,
+                "date": 1_700_000_000,  # date=0 means an inaccessible message.
                 "chat": {"id": -100, "type": "private", "username": username},
                 "from": {"id": 0, "is_bot": True, "first_name": "b"},
                 "text": "menu",
@@ -172,7 +172,7 @@ def _reaction_update(
                 "first_name": "R",
                 "username": username,
             },
-            "date": 0,
+            "date": 1_700_000_000,
             "old_reaction": [],
             "new_reaction": [{"type": "emoji", "emoji": emoji}],
         },

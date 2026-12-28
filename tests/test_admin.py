@@ -77,7 +77,7 @@ def _group_message(text: str, user_id: int) -> dict:
         "update_id": 11,
         "message": {
             "message_id": 12,
-            "date": 0,
+            "date": 1_700_000_000,
             "chat": {"id": -100123, "type": "group", "title": "ops"},
             "from": {"id": user_id, "is_bot": False, "first_name": "O", "username": "ops"},
             "text": text,
@@ -95,7 +95,7 @@ def _group_callback(data: str, user_id: int) -> dict:
             "data": data,
             "message": {
                 "message_id": 14,
-                "date": 0,
+                "date": 1_700_000_000,
                 "chat": {"id": -100123, "type": "group", "title": "ops"},
                 "from": {"id": 0, "is_bot": True, "first_name": "b"},
                 "text": "panel",
