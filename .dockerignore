@@ -1,5 +1,18 @@
 .env
 .env.*
+**/backups/
+**/*.sql.gz
+**/*.log
+**/.venv/
+**/venv/
+**/.wrangler/
+Tippy-Pages.zip
+**/.ruff_cache/
+**/.benchmarks/
+**/agent_audit.jsonl
+**/agent_attestations.jsonl
+**/.agent_*.json*
+**/.relayer_usage.json
 .git
 .gitignore
 __pycache__
@@ -9,6 +22,7 @@ __pycache__
 .mypy_cache
 *.md
 !README.md
+!web/static/tos.md
 tests/
 .qoder/
 .design-qa/

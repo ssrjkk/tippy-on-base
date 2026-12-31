@@ -143,6 +143,23 @@ def test_get_deposit_address_returns_address_when_enabled(monkeypatch):
     assert addr.startswith("0x") and len(addr) == 42
     assert addr == create2._compute_address(42)
 
+    from unittest.mock import Mock
+
+    import pytest
+
+    from bot.chain import core
+
+    monkeypatch.setattr(create2, "FORWARDER_ADDRESS", "0x" + "deadbeef" * 5)
+    code = Mock(return_value=b"")
+    monkeypatch.setattr(core, "get_code", code)
+    assert create2.verified_proxy(42) is None
+    code.assert_called_once_with(addr, expected_chain_id=create2.config.EXPECTED_CHAIN_ID)
+    code.return_value = b"unexpected"
+    with pytest.raises(RuntimeError, match="Unexpected proxy"):
+        create2.verified_proxy(42)
+    code.return_value = bytes.fromhex(COMPLETE_BYTECODE[2:])[10:]
+    assert create2.verified_proxy(42) == addr
+
 
 # ------------------------------------------ init code hash verification
 

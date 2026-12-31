@@ -12,9 +12,7 @@ caching logic, not the RPC.
 import pytest
 
 from bot import tip_targets
-from bot.ledger import Ledger
 
-TEST_DB_URL = "postgresql://tipbot:tipbot@localhost:5432/tipbot_test"
 ALICE, BOB = 3101, 3102
 ALICE_ADDR = "0x" + "a1" * 20
 BOB_CUSTODIAL = "0x" + "b2" * 20
@@ -22,12 +20,9 @@ UNLINKED = "0x" + "c3" * 20
 
 
 @pytest.fixture()
-def db():
-    ledger = Ledger(TEST_DB_URL)
-    ledger._conn.execute("TRUNCATE users, wallet_links, user_wallets, link_nonces RESTART IDENTITY")
-    ledger._conn.commit()
-    yield ledger
-    ledger.close()
+def db(ledger):
+    """Use the shared isolated test ledger, including its configured port."""
+    return ledger
 
 
 def _setup_users(ledger):

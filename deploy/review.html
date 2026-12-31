@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tippy · USDC tips for Telegram communities</title>
+<meta name="description" content="Simulate a USDC tip in Telegram, replay the request and test a successful or refunded withdrawal on Base. No wallet needed.">
+<meta property="og:title" content="Tippy · Tip someone in a Telegram chat">
+<meta property="og:description" content="A hands-on simulation with no funds or sign-in required.">
+<meta property="og:image" content="https://tippy-on-base.pages.dev/og-card.png">
+<link rel="icon" href="/icon.png"><link rel="stylesheet" href="/fonts.css">
+<style>
+*{box-sizing:border-box}body{margin:0;color:#111;background:white;font:16px/1.5 'Schibsted Grotesk',Arial,sans-serif;--blue:#0000ff;--line:1px solid #d6d6d6}
+main,header,footer{width:min(1160px,90%);margin:auto}header,footer,.line,.controls,nav,.person{display:flex;align-items:center;justify-content:space-between;gap:14px}
+header{height:82px;border-bottom:var(--line)}nav{gap:26px}a{color:var(--blue);text-underline-offset:4px}nav a{text-decoration:none;color:#111}a:hover{text-decoration:underline}
+.logo{font-weight:800;font-size:23px;letter-spacing:-1px;display:flex;align-items:center;gap:10px;color:#111;text-decoration:none}.logo img{width:30px;height:30px}
+.hero{display:grid;grid-template-columns:1.1fr 1fr;gap:7%;align-items:center;padding:70px 0 64px}
+.small,code,output,.balance,button.amount{font-family:'Geist Mono',monospace;font-variant-numeric:tabular-nums}.small{font-size:12px;text-transform:uppercase;letter-spacing:.06em}
+.blue{color:var(--blue)}h1,h2,h3,p{margin:0}h1,h2{letter-spacing:-.065em;line-height:1.02}h1{font-size:clamp(50px,6vw,84px);margin:24px 0}
+h2{font-size:clamp(34px,4vw,54px)}p{color:#444}.intro{max-width:475px;font-size:19px}.example{margin-top:32px;font-size:15px}.example code{display:inline-block;background:#f1f3ff;color:#000099;padding:6px 9px;margin-top:8px}
+.panel{border:1px solid #111;box-shadow:7px 7px 0 #e4e8ff}.bar{background:var(--blue);color:white;padding:14px 22px}.body{padding:24px}.person{padding-bottom:20px;justify-content:flex-start}.avatar{background:#e7ebff;color:#0000b0;font-weight:700;width:44px;height:44px;display:grid;place-items:center;border-radius:50%;flex:none}.person p{font-size:15px}
+.controls{gap:8px;margin:10px 0 14px}button{font:inherit;min-height:46px;cursor:pointer;background:white;color:#111;border:1px solid #bbb;padding:8px 12px;font-weight:600;border-radius:0}
+button:hover:not(:disabled){border-color:var(--blue);color:var(--blue)}button:focus-visible,a:focus-visible{outline:3px solid #b54708;outline-offset:3px}.amount{flex:1;font-size:16px}
+button.amount[aria-pressed=true]{border:2px solid var(--blue);color:var(--blue);background:#f4f6ff}.send{width:100%;background:#111;color:white;border-color:#111}.send:hover:not(:disabled){background:var(--blue);color:white}
+button:disabled{cursor:default;color:#666;background:#eee;border-color:#ddd}.row{padding:11px 0;border-bottom:var(--line);font-size:15px}.balance{font-size:17px}.feedback{font-size:14px;min-height:62px;padding:12px 0 8px;color:#333}
+.link{border:none;font-size:14px;color:var(--blue);padding:0;background:none;text-decoration:underline;text-underline-offset:4px}.link:disabled{background:none;text-decoration:none}
+section+section{padding:44px 0;border-top:var(--line)}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:36px;margin:34px 0 0}article{border-top:2px solid var(--blue);padding-top:18px}h3{margin:10px 0 6px;font-size:21px;letter-spacing:-.03em}.note{background:#f4f5f8;padding:18px;margin-top:32px}.note strong{color:#111}footer{border-top:var(--line);padding:26px 0 40px;flex-wrap:wrap;font-size:14px}
+@media(max-width:840px){.hero{grid-template-columns:1fr;gap:32px;padding:38px 0 48px}.grid{grid-template-columns:1fr;gap:24px}.example{margin-top:16px}.body{padding:18px}.intro{font-size:17px}nav{gap:14px;font-size:14px}header{height:66px}.logo{font-size:20px}.logo img{width:23px;height:23px}.bar{padding:12px 16px}.small{font-size:11px}.balance{font-size:15px}.hero h1{margin:14px 0}.amount{padding:6px}.feedback{min-height:76px}}
+[hidden]{display:none!important}
+.hero>*{min-width:0}
+.panel{scroll-margin-top:60px}
+header a,article a,footer a,.next,.next-tip{display:inline-flex;align-items:center;min-height:44px}
+.next{justify-content:center;width:100%;font-weight:600;background:#f1f3ff;font-size:15px}
+.withdrawal h2{margin:18px 0 22px}
+.withdrawal .intro{margin-bottom:24px}
+.withdrawal .example{max-width:440px;margin-top:14px}
+.summary{margin:0 0 16px;font-size:14px;color:#444}
+.outcomes{display:flex;gap:8px}
+.outcomes button{flex:1;font-size:15px}
+.outcomes .send{width:auto}
+.totals{background:#f5f6fc;padding:0 14px;margin-top:14px}
+.totals .row:last-child{border:none}
+.totals output{white-space:nowrap}
+.status{font-weight:600}
+@media(max-width:840px){
+  .panel{scroll-margin-top:14px}
+  .hero{padding:24px 0 36px;gap:20px}
+  .hero .example{margin-top:10px}
+}
+@media(max-width:435px){
+  h1{font-size:clamp(38px,13.2vw,50px)}
+  .hero h1{margin:10px 0}
+  .intro{font-size:16px}
+  .totals{padding:0 10px}
+  .totals .row{gap:6px;font-size:14px}
+  .outcomes button{font-size:14px;padding:8px 5px}
+}
+@media(max-width:345px){.outcomes button{font-size:13px;padding:8px 3px}}
+</style>
+</head>
+<body>
+<header><a class="logo" href="/" aria-label="Tippy home"><img src="/tippy-brand.png" alt="">Tippy</a><nav><a href="/app/">Mini App</a><a href="https://github.com/ssrjkk/tippy-on-base">GitHub ↗</a></nav></header>
+<main>
+<section class="hero">
+<div><div class="small blue">Telegram &nbsp; / &nbsp; USDC on Base</div>
+<h1>Tip the person<br>who <span class="blue">helped.</span></h1>
+<p class="intro">Maya fixed your build. Tip her in USDC right in Telegram without asking for her wallet address.</p>
+<p class="example">Reply to her message with <code id="cmd">/tip 2</code></p>
+</div>
+<div class="panel" id="tip" role="region" aria-label="Interactive tip simulator">
+<div class="line bar small"><span>Try a tip</span><span>Simulation only</span></div>
+<div class="body">
+<div class="person"><div class="avatar" aria-hidden="true">M</div><div><strong>Maya · @maya</strong><p>Fixed the build. Try pulling again.</p></div></div>
+<div class="small" id="label">Amount in USDC</div>
+<div class="controls" role="group" aria-labelledby="label">
+<button class="amount" aria-pressed="false">0.50</button><button class="amount" aria-pressed="false">1</button><button class="amount" aria-pressed="true">2</button><button class="amount" aria-pressed="false">5</button>
+</div>
+<button class="send" id="send">Simulate tip →</button>
+<div class="line row"><label for="sender">Your balance</label> <output aria-live="off" id="sender">10.00 USDC</output></div>
+<div class="line row"><label for="receiver">Maya’s balance</label> <output aria-live="off" id="receiver">0.00 USDC</output></div>
+<div class="feedback" role="status" id="msg">Sample balances only. Nothing leaves this browser.</div>
+<div class="line"><button id="retry" class="link" disabled>Replay last request</button><button id="reset" class="link">Reset demo</button></div>
+<a href="#withdrawal" id="next" class="next" hidden>Try Maya’s withdrawal ↓</a>
+</div></div>
+</section>
+<section class="hero withdrawal" aria-labelledby="withdrawalTitle">
+<div>
+<div class="small blue">Maya’s turn &nbsp; / &nbsp; USDC on Base</div>
+<h2 id="withdrawalTitle">From a tip to<br><span class="blue">Maya’s wallet.</span></h2>
+<p class="intro">Maya can collect tips in Tippy, then withdraw USDC to her wallet on Base. Try both outcomes to see what happens to her balance.</p>
+<p class="example">In this example, Maya pays a 1% fee on top of her withdrawal. A 1 USDC payout needs 1.01 USDC in Tippy.</p>
+<p class="example"><strong>Simulation only.</strong> No wallet connection, signature or blockchain transaction.</p>
+</div>
+<div class="panel" id="withdrawal" role="region" aria-label="Withdrawal simulator">
+<div class="line bar small"><span>Simulated payout</span><span class="status" id="status">Preview</span></div>
+<div class="body">
+<div class="small" id="payoutLabel">To Maya’s wallet in USDC</div>
+<div class="controls" id="payoutAmounts" role="group" aria-labelledby="payoutLabel">
+<button class="amount" aria-pressed="true">1</button><button class="amount" aria-pressed="false">2</button><button class="amount" aria-pressed="false">4</button><button class="amount" aria-pressed="false">8</button>
+</div>
+<p class="summary" id="cost"></p>
+<button class="send" id="withdraw" disabled>Simulate withdrawal →</button>
+<div id="outcomes" class="outcomes" hidden>
+<button class="send" id="confirm">Simulate success</button>
+<button id="fail">Simulate failure</button>
+</div>
+<button class="send" id="again" hidden>Try another withdrawal</button>
+<div class="feedback" id="payoutMsg" role="status"></div>
+<div class="totals">
+<div class="line row"><label for="balance">Available in Tippy</label><output aria-live="off" id="balance"></output></div>
+<div class="line row"><label for="held">On hold with fee</label><output aria-live="off" id="held"></output></div>
+<div class="line row"><label for="wallet">Maya’s wallet</label><output aria-live="off" id="wallet"></output></div>
+<div class="line row"><label for="fees">Fees paid</label><output aria-live="off" id="fees"></output></div>
+</div>
+<div class="line"><a class="link next-tip" href="#tip">Back to tipping ↑</a><button id="resetPayout" class="link">Reset demo</button></div>
+</div></div>
+</section>
+<section><h2>Where Base comes in</h2>
+<div class="grid">
+<article><span class="small blue">01 / Onchain</span><h3>Deposit USDC</h3><p>In a configured deployment, Tippy watches Base for confirmed USDC transfers and credits the sender’s balance after matching the deposit.</p></article>
+<article><span class="small blue">02 / Internal ledger</span><h3>Tip in a chat</h3><p>The bot updates both balances in one PostgreSQL transaction. Tips need no separate gas payment. The Mini App also uses a request key to prevent duplicate charges on retries.</p></article>
+<article><span class="small blue">03 / Onchain</span><h3>Withdraw on Base</h3><p>After confirmation, the service queues a direct or batched USDC payout. One batch can settle multiple withdrawals in a single Base transaction.</p></article>
+</div>
+<p class="note"><strong>Demo limits.</strong> These examples run locally with fictional balances. The service uses custodial wallets. The contracts have not been independently audited. No deposits, signatures or real payouts are available here.</p>
+</section>
+<section><h2>Check the implementation</h2><div class="grid">
+<article><span class="small blue">Ledger</span><h3>Do balances add up?</h3><p>Try sending the full balance. A further tip should leave both balances unchanged.</p><br><a href="https://github.com/ssrjkk/tippy-on-base/blob/main/bot/ledger/_transfer.py">Read the transfer logic ↗</a></article>
+<article><span class="small blue">Mini App</span><h3>What if a request repeats?</h3><p>Replay a tip above to see the intended behavior. The backend tests exercise retries against a database.</p><br><a href="https://github.com/ssrjkk/tippy-on-base/blob/main/tests/test_mini_api.py">Inspect the API tests ↗</a></article>
+<article><span class="small blue">Settlement</span><h3>What if a payout fails?</h3><p>Simulate a failed payout. Maya gets the amount and fee back. In the service, an uncertain outcome stays pending until it can be reconciled.</p><br><a href="https://github.com/ssrjkk/tippy-on-base/blob/main/bot/ledger/_withdraw.py">Inspect the withdrawal ledger ↗</a></article>
+</div></section>
+</main>
+<footer><span>Tippy · Built by <a href="https://github.com/ssrjkk">@ssrjkk</a></span><a href="/">Home · RU</a><a href="/app/">Open the Mini App demo →</a></footer>
+<script>
+const el=id=>document.getElementById(id);
+const amounts=[...document.querySelectorAll('#tip .amount')];
+const payouts=[...document.querySelectorAll('#payoutAmounts .amount')];
+// All amounts are integer cents. Whole-USDC payout options keep the 1% fee exact.
+let value, available, maya, wallet, fees, sequence, last;
+let payout, fee, phase;
+const applied=new Set();
+const money=cents=>(cents/100).toFixed(2)+' USDC';
+const minCost=Number(payouts[0].textContent)*101; // 100 cents plus a one-cent fee per USDC.
+function choose(btn){
+  for(const b of amounts)b.setAttribute('aria-pressed',String(b===btn));
+  value=Math.round(Number(btn.textContent)*100);
+  el('cmd').textContent='/tip '+btn.textContent;
+}
+function paint(){
+  el('sender').textContent=money(available);
+  el('receiver').textContent=money(maya);
+  el('retry').disabled=!last;
+  el('next').hidden=!applied.size;
+  el('balance').textContent=money(maya);
+  el('held').textContent=money(phase==='Pending' ? payout+fee : 0);
+  el('wallet').textContent=money(wallet);
+  el('fees').textContent=money(fees);
+  el('status').textContent=phase;
+  el('cost').textContent='1% fee '+money(fee)+' · Total '+money(payout+fee);
+  const preview=phase==='Preview';
+  for(const b of payouts)b.disabled=!preview;
+  el('withdraw').hidden=!preview;
+  el('withdraw').disabled=!preview || maya<payout+fee;
+  el('outcomes').hidden=phase!=='Pending';
+  el('again').hidden=preview || phase==='Pending';
+  if(preview){
+    const missing=payout+fee-maya;
+    let message='Ready to withdraw '+money(payout)+'. Tippy will hold the amount and fee until the outcome is known.';
+    if(missing>0){
+      const action=available>=missing ? (applied.size ? 'Send another tip.' : 'Send her a tip above.') : 'Reset the demo to start over.';
+      message='Maya needs '+money(missing)+' more. '+
+        (maya>=minCost ? 'Choose a smaller payout.' : action);
+    }
+    el('payoutMsg').textContent=message;
+  }
+}
+function submit(request){
+  last=request;
+  if(applied.has(request.id)){
+    el('msg').textContent='Request #'+request.id+' already applied. No second debit. Both balances are unchanged.';
+  }else if(request.amount>available){
+    el('msg').textContent=available ? 'Insufficient demo balance. Choose a smaller amount or reset. No funds moved.' : 'Your demo balance is zero. Reset to try again. No funds moved.';
+  }else{
+    applied.add(request.id);
+    available-=request.amount;
+    maya+=request.amount;
+    el('msg').textContent='Demo tip #'+request.id+' sent '+money(request.amount)+' to Maya. Replay this request to test a duplicate.';
+  }
+  paint();
+}
+function preview(btn){
+  if(phase==='Pending')return;
+  phase='Preview';
+  for(const b of payouts)b.setAttribute('aria-pressed',String(b===btn));
+  payout=Number(btn.textContent)*100;
+  fee=payout/100;
+  paint();
+}
+function withdraw(){
+  if(phase!=='Preview' || maya<payout+fee)return;
+  maya-=payout+fee;
+  phase='Pending';
+  el('payoutMsg').textContent='Pending. Tippy is holding '+money(payout+fee)+'. Choose a simulated outcome.';
+  paint();
+  el('confirm').focus();
+}
+function settle(success){
+  if(phase!=='Pending')return;
+  if(success){
+    phase='Confirmed';
+    wallet+=payout;
+    fees+=fee;
+    el('payoutMsg').textContent='Confirmed. Maya received '+money(payout)+' in her simulated wallet and paid '+money(fee)+' in fees.';
+  }else{
+    phase='Refunded';
+    maya+=payout+fee;
+    el('payoutMsg').textContent='Refunded. The simulated payout failed. Tippy returned '+money(payout+fee)+' to Maya, including the fee.';
+  }
+  paint();
+  el('again').focus();
+}
+function reset(){
+  applied.clear();
+  available=1000;
+  maya=wallet=fees=sequence=0;
+  last=null;
+  phase='Preview';
+  choose(amounts[2]);
+  el('msg').textContent='Sample balances only. Nothing leaves this browser.';
+  preview(payouts[0]);
+}
+for(const b of amounts)b.onclick=()=>choose(b);
+el('send').onclick=()=>submit({id:++sequence,amount:value});
+el('retry').onclick=()=>{if(last)submit(last)};
+el('reset').onclick=reset;
+for(const b of payouts)b.onclick=()=>preview(b);
+el('withdraw').onclick=withdraw;
+el('confirm').onclick=()=>settle(true);
+el('fail').onclick=()=>settle(false);
+el('again').onclick=()=>{
+  const next=phase==='Refunded' ? payouts.find(b=>b.getAttribute('aria-pressed')==='true') : payouts[0];
+  preview(next);
+  next.focus();
+};
+el('resetPayout').onclick=()=>{reset();el('send').focus()};
+reset();
+</script>
+</body></html>

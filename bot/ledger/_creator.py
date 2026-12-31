@@ -259,7 +259,7 @@ class LedgerCreatorMixin:
         }
 
     def creator_holder_claim(self, token_id: str, holder_tg_id: int) -> int:
-        """Zero out and return a holder's pending dividends (0 if none).
+        """Credit and clear pending dividends in one transaction (0 if none).
         The compare-and-set WHERE clause makes a cross-process double claim
         return 0 instead of paying twice."""
         with self._lock:
@@ -282,7 +282,12 @@ class LedgerCreatorMixin:
             if cur.rowcount == 0:
                 self._conn.rollback()
                 return 0
-            self._conn.commit()
+            try:
+                self.credit(holder_tg_id, pending, "dividend", note=f"token {token_id}", commit=False)
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
         return pending
 
     # ---------- legacy JSON import (one-time) ----------

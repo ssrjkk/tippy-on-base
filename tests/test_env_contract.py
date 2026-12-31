@@ -151,6 +151,8 @@ def test_a_numeric_knob_is_never_offered_empty(template):
     """`int(os.environ.get('PORT', …))` answers an empty `PORT=` with
     `ValueError`, so a template line can stop the boot of a service that was
     configured correctly in every other way. Commented examples are allowed."""
+    active = [name for rel, name, _, commented in _template_names() if rel == template and not commented]
+    assert len(active) == len(set(active)), f"{template} repeats active settings"
     numeric = _numeric_knobs()
     assert numeric, "no numeric knobs detected — the scan is blind"
     empty = [f"{name}={value!r} (read at {numeric[name]})"
@@ -304,6 +306,16 @@ def _knobs_read_off_a_module() -> list[tuple[str, int, str, str]]:
 
 
 def test_every_knob_the_runtime_reads_exists_on_the_module_it_reads_it_from():
+    from bot import config
+
+    for network, token in config.BASE_USDC.items():
+        config.validate_usdc_network(network, token)
+        config.validate_usdc_network(network, "0x" + "ab" * 20)
+        config.validate_usdc_network(0, token)
+        for other in config.BASE_USDC.keys() - {network}:
+            with pytest.raises(ValueError, match=r"USDC_ADDRESS.*EXPECTED_CHAIN_ID"):
+                config.validate_usdc_network(other, token.lower())
+
     read = _knobs_read_off_a_module()
     assert len(read) >= 40, f"only {len(read)} module-read constants found — this scan needs re-reading"
     missing = sorted(

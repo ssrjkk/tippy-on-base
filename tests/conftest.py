@@ -50,6 +50,7 @@ os.environ["BASE_RPC_URL"] = "http://127.0.0.1:1"
 # proxy and hung the suite when the proxy stalled). An empty env var wins over
 # .env, so no test can reach a live node even with a .env present.
 os.environ["BASE_RPC_FALLBACK_URLS"] = ""
+os.environ["BASE_BUILDER_CODE"] = ""  # Tests opt into attribution explicitly.
 TEST_DB_URL = os.environ.get(
     "TEST_DATABASE_URL", "postgresql://tipbot:tipbot@localhost:5432/tipbot_test"
 )

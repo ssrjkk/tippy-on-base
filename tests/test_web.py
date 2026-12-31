@@ -479,7 +479,7 @@ def test_solvency_zeros(client):
 def test_solvency_tracks_liabilities(client, ledger):
     ledger.credit(777, 12_000_000, "deposit")
     ledger.credit(778, 3_000_000, "deposit")
-    ledger.record_pending("0x" + "5" * 64, "0xowner", 7_000_000)
+    ledger.record_pending("0x" + "5" * 64, "0xowner", 7_000_000, block=100, cutoff=490)
     r = client.get("/api/solvency").json()
     assert r["liabilities_usdc"] == 22.0
     assert r["pending_deposits_usdc"] == 7.0
@@ -514,6 +514,17 @@ def test_solvency_uses_vault_as_primary_reserve(client, ledger, monkeypatch):
     assert r["reserves_source"] == "vault"
     assert r["reserve_usdc"] == 13.5
     assert r["solvent"] is True
+
+    from unittest.mock import AsyncMock
+
+    for address, reader in ((vault_addr, "vault_balance"), (None, "hot_balance")):
+        monkeypatch.setattr(server.config, "VAULT_ADDRESS", address)
+        for held, delta in ((11.999999, -0.000001), (12, 0), (12.000001, 0.000001)):
+            monkeypatch.setattr(server, reader, AsyncMock(return_value=held))
+            result = client.get("/api/solvency").json()
+            assert result["solvent"] is (delta >= 0)
+            assert result["reserve_usdc"] == delta
+            assert result["coverage_pct"] == (99.9 if delta < 0 else 100.0)
 
 
 def test_solvency_vault_rpc_down_keeps_hot_wallet_source(client, monkeypatch):
@@ -555,6 +566,10 @@ def test_x402_rejects_bad_recipient_and_amount(client, ledger):
     assert client.post("/api/x402/tip?recipient=777&amount=-1").status_code == 400
     assert client.post("/api/x402/tip?recipient=777&amount=99999").status_code == 400
     assert client.post("/api/x402/tip").status_code == 400
+    for invalid_id in ("\u00b2", str(2**63), "9" * 4500):
+        for route, field in (("tip", "recipient"), ("paywall", "item")):
+            response = client.post(f"/api/x402/{route}", params={field: invalid_id, "amount": "1"})
+            assert response.status_code == 400 and "x-402-recipient" not in response.headers
 
 
 def test_x402_payment_credited_once(client, ledger, monkeypatch):
@@ -658,17 +673,54 @@ def test_x402_verifies_real_transfer_logs(client, ledger, monkeypatch):
     assert r.status_code == 402
     pay_addr = r.json()["pay_to"]
 
-    # 2) Build transfer logs that credit THIS invoice's address
-    logs = [
-        _transfer_log("0x" + "99" * 20, 9_999_999),  # unrelated transfer — ignored
-        _transfer_log(pay_addr, 5_000_000, from_addr="33" * 20),  # the payment
-    ]
-    monkeypatch.setattr(
-        x402.base.w3.eth, "get_transaction_receipt", lambda h: {"status": 1, "logs": logs}
+    # Only the network is stubbed. Decode real ABI logs and credit the exact
+    # amount from two distinct indices, ignoring a transfer elsewhere.
+    tx = "0x" + "aa" * 32
+    digest = b"b" * 32
+
+    def transfer(index, amount, sender="33", to=pay_addr):
+        return dict(_transfer_log(to, amount, from_addr=sender * 20),
+                    logIndex=index, transactionHash=tx, blockHash=digest)
+
+    p, q = transfer(1, 2_500_000), transfer(2, 2_500_000)
+    logs = [transfer(0, 9_999_999, to="0x" + "99" * 20), p, q]
+    receipt = {"transactionHash": tx, "blockNumber": 1, "blockHash": digest, "status": 1, "logs": logs}
+    header = {"number": 1, "hash": digest}
+    eth = types.SimpleNamespace(
+        account=x402.base.w3.eth.account, chain_id=x402.config.EXPECTED_CHAIN_ID,
+        block_number=x402.config.DEPOSIT_CONFIRM_BLOCKS, get_block=lambda n: header,
+        get_transaction_receipt=lambda h: receipt,
     )
-    r = client.post(
-        "/api/x402/tip?recipient=777&amount=5", headers={"x-402-payment": "0x" + "aa" * 32}
-    )
+    monkeypatch.setattr(x402.base, "w3", types.SimpleNamespace(eth=eth, keccak=x402.base.w3.keccak))
+    url = "/api/x402/tip?recipient=777&amount=5"
+    payment = {"x-402-payment": tx}
+    waiting = client.post(url, headers=payment)
+    assert waiting.status_code == 402 and "Do not send another payment" in waiting.json()["detail"]
+    assert waiting.headers["x-402-invoice-id"] == r.headers["x-402-invoice-id"]
+    assert waiting.headers["x-402-recipient"] == pay_addr
+    eth.block_number += 1
+
+    def rejected():
+        assert x402._verify_payment(tx, 5_000_000, pay_addr) is None
+
+    for bad in ([p, p], [p, dict(q, removed=True)], [p, dict(q, transactionHash=digest)],
+                [p, transfer(2, 2_500_000, "44")], [p, dict(q, data="0x")],
+                [p, dict(q, blockHash=b"x" * 32)], [p, dict(q, blockNumber=2)]):
+        receipt["logs"] = bad
+        rejected()
+    receipt["logs"] = logs
+    header["hash"] = b"x" * 32
+    rejected()
+    header["hash"] = digest
+    eth.chain_id += 1
+    rejected()
+    eth.chain_id -= 1
+    for change in ({"status": "0x0"}, {"transactionHash": digest}, {"blockNumber": None}):
+        with monkeypatch.context() as patch:
+            patch.setattr(eth, "get_transaction_receipt", lambda h, change=change: {**receipt, **change})
+            rejected()
+    assert ledger.user_view(777)["balance_micro"] == 1_000_000 and not ledger.x402_paid(tx)
+    r = client.post(url, headers=payment)
     assert r.status_code == 200
     assert r.json()["tip"]["sender"] == "0x" + "33" * 20
     assert ledger.user_view(777)["balance_micro"] == 6_000_000
@@ -734,6 +786,22 @@ def test_x402_paywall_lowball_reinvoiced_at_price(client, ledger):
     assert lowball.status_code == 402
     assert lowball.headers["x-402-amount"] == "5000000"
     assert lowball.json()["amount_usdc"] == 5.0
+    body = lowball.json()
+    iid = lowball.headers["x-402-invoice-id"]
+    recipient = lowball.headers["x-402-recipient"]
+    assert iid == body["x-402-invoice-id"]
+    assert recipient == body["pay_to"] == body["accepts"][0]["payTo"]
+    binding = ledger.x402_invoice_by_addr(recipient)
+    assert binding["invoice_id"] == iid and binding["amount_micro"] == 5_000_000
+    assert binding["recipient_tg"] == 777 and binding["ref_id"] == str(item_id)
+    assert binding["kind"] == "paywall" and not binding["credited"]
+    retry = client.post(body["accepts"][0]["resource"], headers={"x-402-invoice-id": iid.upper()})
+    assert retry.status_code == 402
+    assert retry.headers["x-402-recipient"] == recipient
+    assert retry.headers["x-402-invoice-id"] == iid
+    mismatch = client.post(f"/api/x402/paywall?item={item_id}&amount=0.01",
+                           headers={"x-402-invoice-id": "0x" + "ee" * 32})
+    assert mismatch.status_code == 400 and "x-402-recipient" not in mismatch.headers
     # paying only the lowball amount never unlocks anything
     assert client.post(
         f"/api/x402/paywall?item={item_id}&amount=0.01", headers={"x-402-payment": "0x" + "ee" * 32}
@@ -3454,8 +3522,9 @@ LIABILITY_WORDS = {
     "market_escrow": "эскроу рынков",
     "bet_pool": "открытыми пулами",
     "treasury_bal": "казначействами сообществ",
-    "x402_unswept_credit_total": "незачисленными x402",
+    "dividends": "невыплаченными дивидендами",
     "pending_deposit_total": "депозитами в ожидании",
+    "unsettled_withdrawals": "незавершёнными выводами с учётом возвратных комиссий",
 }
 
 

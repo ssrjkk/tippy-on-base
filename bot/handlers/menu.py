@@ -24,21 +24,39 @@ async def _fmt_balance(tg_id: int) -> str:
     bal = await common.ledger.balance(tg_id)
     return f'{bal:.6f}'.rstrip('0').rstrip('.')
 
+def _public_site() -> str | None:
+    from web.mini import public_base_url
+
+    url = public_base_url()
+    return url if url.startswith("https://") and url.removeprefix("https://") else None
+
+
+def _about_text(lang: str) -> str:
+    text = f"{i18n.t(lang, 'about_title')}\n\n{i18n.t(lang, 'about_body')}"
+    site = _public_site()
+    if site:
+        url = html.escape(site)
+        text += f'\n\n<b>{i18n.t(lang, "about_website")}</b>: <a href="{url}">{url.removeprefix("https://")}</a>'
+    return text
+
+
 @common.router.message(Command('about'))
 async def cmd_about(message: types.Message) -> None:
     await common.ledger.ensure_user(message.from_user.id, message.from_user.username)
     lang = await _lang(message.from_user.id)
-    from web.mini import public_base_url
-    site_url = public_base_url()
-    about_text = f"{i18n.t(lang, 'about_title')}\n\n{i18n.t(lang, 'about_body')}\n\n<b>{i18n.t(lang, 'about_website')}</b>: <a href=\"{site_url}\">{site_url.replace('https://', '').replace('http://', '')}</a>"
-    await message.answer(about_text, reply_markup=common._menu_kb(lang), disable_web_page_preview=False)
+    await message.answer(_about_text(lang), reply_markup=common._menu_kb(lang), disable_web_page_preview=False)
 
 @common.router.message(Command('app'))
 async def cmd_app(message: types.Message) -> None:
-    from web.mini import public_base_url
-    url = public_base_url() + '/app'
-    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=i18n.t(await _lang(message.from_user.id), 'app_open'), web_app=WebAppInfo(url=url))]])
-    await message.answer(i18n.t(await _lang(message.from_user.id), 'app_description'), reply_markup=kb)
+    lang = await _lang(message.from_user.id)
+    site = _public_site()
+    if not site:
+        await message.answer(i18n.t(lang, 'app_unavailable'), reply_markup=common._menu_kb(lang))
+        return
+    kb = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text=i18n.t(lang, 'app_open'), web_app=WebAppInfo(url=site + '/app'))
+    ]])
+    await message.answer(i18n.t(lang, 'app_description'), reply_markup=kb)
 
 @common.router.callback_query(F.data == 'about')
 async def cb_about(cb: types.CallbackQuery) -> None:
@@ -46,10 +64,7 @@ async def cb_about(cb: types.CallbackQuery) -> None:
     if not user:
         return
     lang = await _lang(user.id)
-    from web.mini import public_base_url
-    site_url = public_base_url()
-    about_text = f"{i18n.t(lang, 'about_title')}\n\n{i18n.t(lang, 'about_body')}\n\n<b>{i18n.t(lang, 'about_website')}</b>: <a href=\"{site_url}\">{site_url.replace('https://', '').replace('http://', '')}</a>"
-    await common._edit_menu(cb, about_text, common._menu_kb(lang))
+    await common._edit_menu(cb, _about_text(lang), common._menu_kb(lang))
     await cb.answer()
 
 @common.router.message(Command('language'))
@@ -192,9 +207,12 @@ async def on_menu(cb: types.CallbackQuery) -> None:
     if cb.data == 'bal':
         await common._edit_menu(cb, await _balance_text(user.id), back)
     elif cb.data == 'dep':
+        if getattr(getattr(cb.message, 'chat', None), 'type', None) != 'private':
+            await cb.answer(i18n.t(lang, 'private_chat_only'), show_alert=True)
+            return
         await common._edit_menu(cb, await _deposit_text(user.id), back)
     elif cb.data == 'top':
-        await common._edit_menu(cb, await _top_text(), back)
+        await common._edit_menu(cb, await _top_text(user.id), back)
     elif cb.data == 'hist':
         await common._edit_menu(cb, await _history_text(user.id), back)
     elif cb.data == 'bets':
@@ -214,8 +232,10 @@ async def on_menu(cb: types.CallbackQuery) -> None:
         # The button used to answer a paragraph about /tip; the chips flow is the
         # same one /tip with no arguments opens.
         from .tips import amount_kb
-        rows = [*amount_kb().inline_keyboard, [common._back_row(lang)]]
-        await common._edit_menu(cb, i18n.t(lang, 'tip_pick_amount'),
+        amounts = amount_kb().inline_keyboard
+        rows = [*amounts, [common._back_row(lang)]]
+        prompt = i18n.t(lang, 'tip_pick_amount') if amounts else i18n.t(lang, 'tip_need_amount')
+        await common._edit_menu(cb, prompt,
                                 InlineKeyboardMarkup(inline_keyboard=rows))
     elif cb.data == 'ask':
         await common._edit_menu(cb, i18n.t(lang, 'hint_ask'), back)
@@ -225,10 +245,13 @@ async def on_menu(cb: types.CallbackQuery) -> None:
         await common._edit_menu(cb, text,
                                 InlineKeyboardMarkup(inline_keyboard=[*rows, [common._back_row(lang)]]))
     elif cb.data == 'miniapp':
-        from web.mini import public_base_url
-        url = public_base_url() + '/app'
+        site = _public_site()
+        if not site:
+            await common._edit_menu(cb, i18n.t(lang, 'app_unavailable'), back)
+            await cb.answer()
+            return
         kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text=i18n.t(lang, 'btn_mini_app'), web_app=WebAppInfo(url=url))],
+            [InlineKeyboardButton(text=i18n.t(lang, 'btn_mini_app'), web_app=WebAppInfo(url=site + '/app'))],
             [common._back_row(lang)]])
         await common._edit_menu(cb, i18n.t(lang, 'app_mini_description'), kb)
     elif cb.data == 'betcreate':

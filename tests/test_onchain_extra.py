@@ -111,12 +111,12 @@ def test_nonce_reads_pending_counter(monkeypatch):
 
 
 def test_is_contract_false_for_eoa(monkeypatch):
-    _fake_w3(monkeypatch)
+    _fake_w3(monkeypatch, chain_id=config.EXPECTED_CHAIN_ID)
     assert base.is_contract_sync(base.hot_wallet()) is False
 
 
 def test_is_contract_true_for_contract(monkeypatch):
-    fake = _fake_w3(monkeypatch)
+    fake = _fake_w3(monkeypatch, chain_id=config.EXPECTED_CHAIN_ID)
     fake.eth.get_code = lambda a: b"\x60\x80\x60\x40"
     assert base.is_contract_sync(base.hot_wallet()) is True
 

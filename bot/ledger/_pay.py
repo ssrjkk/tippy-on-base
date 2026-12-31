@@ -1,6 +1,7 @@
 """Ledger domain mixin: LedgerPayMixin (split from bot/ledger.py)."""
 import json
 import time
+from contextlib import contextmanager
 
 from ._base import audit_log
 
@@ -32,8 +33,8 @@ class LedgerPayMixin:
         same transaction returns False (never double-credit). The deposit
         scanner skips these tx hashes, so liabilities stay exact.
         """
-        with self._lock:
-            self.ensure_user(recipient_tg, None)
+        with self._lock, self._x402_write():
+            self.ensure_user(recipient_tg, None, commit=False)
             cur = self._conn.execute(
                 "INSERT INTO x402_payments (tx_hash, recipient_tg, amount_micro, sender, pay_to) "
                 "VALUES (%s, %s, %s, %s, %s) ON CONFLICT (tx_hash) DO NOTHING",
@@ -51,6 +52,7 @@ class LedgerPayMixin:
                 "VALUES ('x402', %s, %s, %s, %s, 'x402 agent payment')",
                 (recipient_tg, sender, amount_micro, tx_hash),
             )
+            self._queue_x402_sweep(tx_hash)
             self._conn.commit()
             return True
 
@@ -196,7 +198,7 @@ class LedgerPayMixin:
         the caller must NOT credit again."""
         if not nonce or not settlement_tx:
             return False
-        with self._lock:
+        with self._lock, self._x402_write():
             cur = self._conn.execute(
                 "UPDATE x402_payments SET tx_hash = %s, recipient_tg = %s, "
                 "amount_micro = %s, sender = %s, pay_to = COALESCE(%s, pay_to) "
@@ -216,6 +218,7 @@ class LedgerPayMixin:
                 "VALUES ('x402', %s, %s, %s, %s, 'x402 agent payment (EIP-3009)')",
                 (recipient_tg, sender, amount_micro, settlement_tx),
             )
+            self._queue_x402_sweep(settlement_tx)
             self._conn.commit()
             return True
 
@@ -230,7 +233,7 @@ class LedgerPayMixin:
         credit the item owner. False = reservation gone (replay/race)."""
         if not nonce or not settlement_tx:
             return False
-        with self._lock:
+        with self._lock, self._x402_write():
             cur = self._conn.execute(
                 "UPDATE x402_payments SET tx_hash = %s, recipient_tg = %s, "
                 "amount_micro = %s, sender = %s, pay_to = COALESCE(%s, pay_to) "
@@ -254,6 +257,7 @@ class LedgerPayMixin:
                 "VALUES ('paywall_earn', %s, %s, %s, %s, 'x402 sale (EIP-3009)')",
                 (owner_tg, str(item_id), amount_micro, settlement_tx),
             )
+            self._queue_x402_sweep(settlement_tx)
             self._conn.commit()
             return True
 
@@ -306,56 +310,83 @@ class LedgerPayMixin:
 
 
 
-    def mark_x402_invoice_credited(self, invoice_id: str) -> None:
-        with self._lock:
-            self._conn.execute(
-                "UPDATE x402_invoices SET credited = true WHERE invoice_id = %s",
-                (invoice_id,),
-            )
-            self._conn.commit()
+    @contextmanager
+    def _x402_write(self):
+        """Do not let a failed credit leak partial work into a later commit."""
+        try:
+            yield
+        except Exception:
+            self._conn.rollback()
+            raise
 
+    def _queue_x402_sweep(self, tx_hash: str) -> None:
+        """Reopen a reusable invoice in the same transaction as its credit.
 
+        The payment row itself is the queue entry. The invoice fields are
+        a summary for readers, never the authority for which payments to retire.
+        """
+        self._conn.execute(
+            "UPDATE x402_invoices i SET credited = true, swept_at = NULL "
+            "FROM x402_payments p WHERE p.tx_hash = %s AND i.pay_addr = lower(p.pay_to)",
+            (tx_hash,),
+        )
 
     def unswept_x402_invoices(self) -> list[dict]:
-        """Invoices whose unique-derived pay address was paid on-chain but the
-        funds are still parked there (sweep target quota exceeded or the sweep
-        watcher ran before the transfer confirmed)."""
+        """Group pending settlements by address, excluding unspent reservations."""
         with self._lock:
             return self._conn.execute(
-                "SELECT invoice_id, pay_addr, recipient_tg, amount_micro, kind, ref_id, pay_to "
-                "FROM x402_invoices WHERE credited = true AND swept_at IS NULL "
-                "ORDER BY created_at"
+                """
+                SELECT i.invoice_id, i.pay_addr, i.recipient_tg, i.amount_micro, i.kind,
+                       i.ref_id, i.pay_to, array_agg(p.tx_hash ORDER BY p.tx_hash) AS settlements
+                  FROM x402_invoices i JOIN x402_payments p ON i.pay_addr = lower(p.pay_to)
+                 WHERE p.swept_at IS NULL AND left(p.tx_hash, 5) <> 'auth:'
+                 GROUP BY i.invoice_id ORDER BY i.created_at, i.invoice_id
+                """
             ).fetchall()
 
-
-
-    def mark_x402_invoice_swept(self, invoice_id: str) -> None:
+    def mark_x402_invoice_swept(self, invoice_id: str, settlements: list[str]) -> bool:
+        """Retire only the snapshot handed to the worker, never a later payment."""
+        if not settlements:
+            return False
         with self._lock:
-            self._conn.execute(
-                "UPDATE x402_invoices SET swept_at = EXTRACT(EPOCH FROM now())::bigint "
-                "WHERE invoice_id = %s",
-                (invoice_id,),
-            )
-            self._conn.commit()
-
-
+            try:
+                invoice = self._conn.execute(
+                    "SELECT pay_addr FROM x402_invoices WHERE invoice_id = %s FOR UPDATE",
+                    (invoice_id,),
+                ).fetchone()
+                if not invoice:
+                    self._conn.rollback()
+                    return False
+                address = invoice["pay_addr"]
+                changed = self._conn.execute(
+                    "UPDATE x402_payments SET swept_at = EXTRACT(EPOCH FROM now())::bigint "
+                    "WHERE lower(pay_to) = %s AND tx_hash = ANY(%s) "
+                    "AND swept_at IS NULL AND left(tx_hash, 5) <> 'auth:'",
+                    (address, settlements),
+                ).rowcount
+                if changed:
+                    self._conn.execute(
+                        "UPDATE x402_invoices SET swept_at = EXTRACT(EPOCH FROM now())::bigint "
+                        "WHERE invoice_id = %s AND NOT EXISTS ("
+                        "SELECT 1 FROM x402_payments WHERE lower(pay_to) = %s "
+                        "AND swept_at IS NULL AND left(tx_hash, 5) <> 'auth:')",
+                        (invoice_id, address),
+                    )
+                self._conn.commit()
+                return changed > 0
+            except Exception:
+                self._conn.rollback()
+                raise
 
     def x402_unswept_credit_total(self) -> int:
-        """Booked x402 credits whose derived pay address has NOT been swept.
-
-        The USDC backing them is still parked on-chain in the per-invoice
-        address (until the sweep consolidates it into the receive pool and then
-        the hot wallet). The solvency canary must count this as a reserve:
-        those funds back outstanding liabilities but sit in an address the
-        reserves line otherwise never reads.
-        """
+        """Operational queue size in micro-USDC, not a reserve or a new liability."""
         with self._lock:
             row = self._conn.execute(
-                "SELECT COALESCE(SUM(amount_micro), 0) AS s FROM x402_invoices "
-                "WHERE credited = true AND swept_at IS NULL"
+                "SELECT COALESCE(SUM(p.amount_micro), 0) AS s FROM x402_payments p "
+                "JOIN x402_invoices i ON i.pay_addr = lower(p.pay_to) "
+                "WHERE p.swept_at IS NULL AND left(p.tx_hash, 5) <> 'auth:'"
             ).fetchone()
         return int(row["s"])
-
 
 
     def pending_deposit_exists(self, tx_hash: str) -> bool:

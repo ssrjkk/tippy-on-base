@@ -38,14 +38,20 @@ Everything in Tippy is denominated in **USDC** (1 USDC ≈ $1) on Base.
 USDC on Base to the address it shows, then send `/claim <transaction hash>`.
 Deposits are credited after a short confirmation window on Base.
 
-**Withdrawals** go straight on-chain from the bot's vault. There is a 1% fee,
-a 1 USDC minimum, and a limit of 5 withdrawals per day — the bot will tell you
-exactly where you stand.
+**Withdrawals** have a default 1% withdrawal fee, a 1 USDC minimum and a limit
+of 5 withdrawals per day. Check the amount and fee shown before confirming.
 
 `/withdraw` never moves money on its own. It shows a summary (address, amount,
 fee, what you'll receive) and waits for you to tap **✅ Confirm** — nothing is
 debited until then. The offer lasts 10 minutes and can be used once; tapping
 twice, reusing an old message or hitting **✖️ Cancel** costs you nothing.
+After confirmation, Tippy deducts the amount and fee and queues the payout.
+It can send USDC directly or include your payment in a batch. Check `/history`
+for progress. A transaction hash can appear while confirmation is still pending.
+If the transfer reverts or the vault skips your payment, Tippy returns both
+the amount and the fee to your balance. If a payment stays pending, keep the
+transaction hash for support and avoid submitting a second withdrawal.
+
 Withdrawals to the bot's own addresses (hot wallet, vault, x402 receive pool)
 and to the zero address are refused, and each refusal tells you why.
 

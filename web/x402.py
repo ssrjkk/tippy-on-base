@@ -21,6 +21,7 @@ from decimal import ROUND_CEILING, Decimal, InvalidOperation
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
+from hexbytes import HexBytes
 
 from bot import base, config, tip_targets
 from bot.base import hot_wallet
@@ -108,8 +109,9 @@ def x402_info() -> dict:
     }
 
 
-def _invoice_headers(amount_micro: int, pay_addr: str | None = None, invoice_id: str = '') -> dict:
-    receive = pay_addr or (_x402_receive_address() or hot_wallet())
+def _invoice_headers(amount_micro: int, receive: str, invoice_id: str) -> dict:
+    if not receive or not invoice_id:
+        raise ValueError('A payment request requires a bound invoice')
     headers = {
         'x-402-recipient': receive,
         'x-402-amount': str(amount_micro),
@@ -142,65 +144,82 @@ async def _resolve_invoice(recipient_tg: int, amount_micro: int, kind: str, ref_
     only ever redeemable for this recipient at this amount. Returns
     (invoice_id, pay_addr) or None if the requested invoice_id's binding does
     not match the caller's parameters (a redirected/bound-mismatched payment)."""
-    if invoice_id:
-        # A paying client echoes the canonical invoice id. It MUST match the
-        # current redemption's binding — otherwise the payer is trying to
-        # redeem funds that were minted for a DIFFERENT invoice (frontrun).
-        expect = _invoice_id(recipient_tg, amount_micro, kind, ref_id)
-        if invoice_id.lower() != expect.lower():
-            return None
-    else:
-        expect = _invoice_id(recipient_tg, amount_micro, kind, ref_id)
-    iid = invoice_id or expect
+    # Bind the address and database key to the canonical spelling even
+    # when a client echoes a differently cased invoice ID.
+    iid = _invoice_id(recipient_tg, amount_micro, kind, ref_id)
+    if invoice_id and invoice_id.lower() != iid:
+        return None
     addr = _derive_invoice_address(iid)
-    await ledger.create_x402_invoice(iid, addr, recipient_tg, amount_micro,
-                                     kind, ref_id, pay_to=_x402_receive_address() or '')
+    created = await ledger.create_x402_invoice(
+        iid, addr, recipient_tg, amount_micro, kind, ref_id, pay_to=_x402_receive_address() or ''
+    )
+    if not created:
+        # A rotated seed can derive a different address for an existing ID.
+        # Never quote a recipient address that the sweeper cannot look up.
+        binding = await ledger.x402_invoice_by_addr(addr)
+        if not binding or binding['invoice_id'] != iid:
+            log.error('x402 invoice address changed, reconciliation required for %s', iid)
+            return None
     return iid, addr
 
 
 def _verify_payment(tx_hash: str, expected_micro: int, pay_to: str) -> dict | None:
-    """Read the USDC Transfer to the exact per-invoice pay address from the tx.
+    """Accept one sender's exact, confirmed USDC transfer to the bound invoice.
 
-    Returns {"sender", "amount_micro"} or None when the payment is missing,
-    reverted, too small, not made to `pay_to`, or the RPC is unreachable.
-
-    `pay_to` is the unique derived address of THIS invoice; a payment made to
-    any other address (the deposit hot wallet, the shared receive address, or
-    a different invoice's address) never settles here.
+    A transaction can have several Transfer events. Count each log index once
+    and require the receipt, event and confirmed block to refer to one chain.
+    An incomplete response remains retryable with the original transaction.
     """
     try:
-        receipt = base.w3.eth.get_transaction_receipt(tx_hash)
-    except Exception:
-        return None
-    if not receipt or not bool(receipt.get('status')):
-        return None
-    pay_to = pay_to.lower()
-    total = 0
-    sender = None
-    for entry in receipt.get('logs', []):
-        if str(entry.get('address', '')).lower() != config.USDC_ADDRESS.lower():
-            continue
-        try:
-            ev = base.usdc.events.Transfer().process_log(entry)
-        except Exception as e:
-            log.error("USDC Transfer log of x402 payment tx %s will not decode: %s",
-                      receipt.get("transactionHash", "?"), e)
-            continue
-        args = ev['args']
-        if args['to'].lower() == pay_to:
+        eth = base.w3.eth
+        if config.EXPECTED_CHAIN_ID and eth.chain_id != config.EXPECTED_CHAIN_ID:
+            return None
+        receipt = eth.get_transaction_receipt(tx_hash)
+        if not receipt or type(receipt['status']) is not int or receipt['status'] != 1:
+            return None
+        tx = HexBytes(tx_hash)
+        block = receipt['blockNumber']
+        digest = HexBytes(receipt['blockHash'])
+        head = eth.block_number
+        if (len(tx) != 32 or HexBytes(receipt['transactionHash']) != tx or len(digest) != 32
+                or type(block) is not int or block <= 0 or type(head) is not int
+                or block > head - config.DEPOSIT_CONFIRM_BLOCKS):
+            return None
+        header = eth.get_block(block)
+        if header['number'] != block or HexBytes(header['hash']) != digest:
+            return None
+
+        seen = set()
+        total = 0
+        sender = None
+        for entry in receipt['logs']:
+            if entry['address'].lower() != config.USDC_ADDRESS.lower():
+                continue
+            if not entry['topics'] or HexBytes(entry['topics'][0]) != HexBytes(base._transfer_topic):
+                continue  # Other USDC events, e.g. Approval.
+            index = entry['logIndex']
+            if (type(index) is not int or index < 0 or index in seen
+                    or entry.get('removed', False) is not False
+                    or HexBytes(entry['transactionHash']) != tx
+                    or entry['blockNumber'] != block or HexBytes(entry['blockHash']) != digest):
+                return None
+            seen.add(index)
+            args = base.usdc.events.Transfer().process_log(entry)['args']
+            if args['to'].lower() != pay_to.lower() or not args['value']:
+                continue
+            if sender is not None and sender.lower() != args['from'].lower():
+                log.warning('x402 mixed senders for %s, reconcile manually', tx_hash)
+                return None
+            sender = args['from']
             total += int(args['value'])
-            if sender is None:
-                sender = args['from']
+    except Exception as exc:
+        log.warning('x402 receipt unavailable or malformed for %s (%s)', tx_hash, type(exc).__name__)
+        return None
     if total != expected_micro or sender is None:
-        if total > 0:
-            # Real money hit this invoice's pay address but does not settle it
-            # (wrong amount, or split across senders). Without a trace it would
-            # be stuck forever with no reconciliation hint.
-            log.warning(
-                'x402 unmatched payment: tx=%s expected=%s got=%s sender=%s pay_to=%s '
-                '(funds are in the invoice address — reconcile manually)',
-                tx_hash, expected_micro, total, sender, pay_to,
-            )
+        if total:
+            log.warning('x402 unmatched payment: tx=%s expected=%s got=%s sender=%s pay_to=%s '
+                        '(funds are in the invoice address - reconcile manually)',
+                        tx_hash, expected_micro, total, sender, pay_to)
         return None
     return {'sender': sender, 'amount_micro': total}
 
@@ -238,8 +257,8 @@ def _parse_amount(raw_amount: str) -> tuple[int | None, str | None]:
     return int((amount * MICRO).to_integral_value(rounding=ROUND_CEILING)), None
 
 def _invoice_response(amount_micro: int, resource: str = '', description: str = '', error: str = 'payment required',
-                      pay_addr: str | None = None, invoice_id: str = '', **extra) -> JSONResponse:
-    receive = pay_addr or (_x402_receive_address() or hot_wallet())
+                      *, pay_addr: str, invoice_id: str, **extra) -> JSONResponse:
+    receive = pay_addr
     body = {'detail': error, 'amount_usdc': float(Decimal(amount_micro) / Decimal(MICRO)), 'pay_to': str(receive), 'expires_in_seconds': PAYMENT_TTL_SECONDS, **extra}
     if invoice_id:
         body['x-402-invoice-id'] = invoice_id
@@ -251,9 +270,11 @@ def _invoice_response(amount_micro: int, resource: str = '', description: str = 
                                            error=error, pay_to=receive))
     return JSONResponse(status_code=402, headers=_invoice_headers(amount_micro, receive, invoice_id), content=body)
 
-def _payment_rejected_response(amount_micro: int, resource: str = '', reason: str = 'payment not found or too small',
-                               pay_addr: str | None = None, invoice_id: str = '') -> JSONResponse:
-    receive = pay_addr or (_x402_receive_address() or hot_wallet())
+def _payment_rejected_response(amount_micro: int, resource: str = '', *,
+                               pay_addr: str, invoice_id: str) -> JSONResponse:
+    reason = ('Payment could not be verified. Retry with the same transaction hash and invoice ID '
+              'after confirmations. Do not send another payment.')
+    receive = pay_addr
     body = {'detail': reason, 'expected_amount_usdc': float(Decimal(amount_micro) / Decimal(MICRO))}
     if invoice_id:
         body['x-402-invoice-id'] = invoice_id
@@ -397,12 +418,6 @@ async def reconcile_stale_x402(older_than_seconds: int = 600) -> int:
                 row['tx_hash'], found['tx'], int(row['recipient_tg']), credit_value, payer, receive
             )
         if ok:
-            if inv:
-                # The endpoint credit path normally flips credited=true, which
-                # arms the sweep for this derived address. This reservation was
-                # reconciled WITHOUT that path, so flip it here or the USDC in
-                # the pay address is never consolidated.
-                await ledger.mark_x402_invoice_credited(inv['invoice_id'])
             finalized += 1
             log.info('x402 reconcile: finalized %s -> %s (%s micro)', row['tx_hash'], found['tx'], found['value'])
     return finalized
@@ -419,6 +434,8 @@ async def x402_tip(request: Request) -> JSONResponse:
         return JSONResponse(status_code=400, content={'detail': 'recipient is required'})
     if amount_refusal:
         return JSONResponse(status_code=400, content={'detail': amount_refusal})
+    if recipient.isdigit() and not _valid_id(recipient):
+        return JSONResponse(status_code=400, content={'detail': 'invalid numeric recipient'})
     tg_id = await _resolve_recipient(recipient)
     if tg_id is None:
         return JSONResponse(status_code=404, content={'detail': 'unknown recipient'})
@@ -457,8 +474,6 @@ async def x402_tip(request: Request) -> JSONResponse:
         ok = await ledger.finalize_x402_credit(
             nonce, settlement_tx, tg_id, credit_amount, payer, pay_addr
         )
-        if ok:
-            await ledger.mark_x402_invoice_credited(invoice_id)
         return ok
 
     spec = await _run_spec_payment(request, tg_id, amount_micro, resource,
@@ -500,8 +515,12 @@ async def x402_tip(request: Request) -> JSONResponse:
     credited = await ledger.credit_x402(tg_id, tx_hash, amount_micro, verified['sender'], pay_addr)
     if not credited:
         return JSONResponse(status_code=409, content={'detail': 'payment already processed'})
-    await ledger.mark_x402_invoice_credited(invoice_id)
     return JSONResponse(status_code=200, content={'status': 'ok', 'tip': {'recipient': recipient, 'amount_usdc': float(Decimal(verified['amount_micro']) / Decimal(MICRO)), 'sender': verified['sender'], 'tx_hash': tx_hash}})
+
+def _valid_id(value: str) -> bool:
+    """Accept only numeric IDs that fit PostgreSQL BIGINT before attempting a lookup."""
+    return bool(re.fullmatch(r'[0-9]{1,19}', value)) and 0 < int(value) < 2**63
+
 
 async def x402_paywall(request: Request) -> JSONResponse:
     if not config.X402_ENABLED or _x402_receive_address() is None:
@@ -514,7 +533,7 @@ async def x402_paywall(request: Request) -> JSONResponse:
     q = request.query_params
     raw_item = (q.get('item') or '').strip()
     amount_micro, amount_refusal = _parse_amount((q.get('amount') or '').strip())
-    if not raw_item.isdigit():
+    if not _valid_id(raw_item):
         return JSONResponse(status_code=400, content={'detail': 'item must be the numeric id of a paywall item'})
     if amount_refusal:
         return JSONResponse(status_code=400, content={'detail': amount_refusal})
@@ -524,10 +543,8 @@ async def x402_paywall(request: Request) -> JSONResponse:
     owner_tg = int(item['owner_tg'])
     price_micro = int(item['price_micro'])
     # Official x402 (X-PAYMENT header, scheme "exact").
-    resource = f'/api/x402/paywall?item={raw_item}&amount={Decimal(amount_micro) / Decimal(MICRO):f}'
-
-    if amount_micro < price_micro:
-        return _invoice_response(price_micro, resource=resource, item=raw_item)
+    quoted_micro = max(amount_micro, price_micro)
+    resource = f'/api/x402/paywall?item={raw_item}&amount={Decimal(quoted_micro) / Decimal(MICRO):f}'
 
     resolved = await _resolve_invoice(owner_tg, price_micro, 'paywall', raw_item,
                                       (request.headers.get('x-402-invoice-id') or '').strip() or None)
@@ -542,6 +559,11 @@ async def x402_paywall(request: Request) -> JSONResponse:
         return _invoice_response(amount, resource=resource, description=resource,
                                  error=error, item=raw_item, pay_addr=pay_addr, invoice_id=invoice_id)
 
+    if amount_micro < price_micro:
+        # A corrected quote must point to the same bound invoice as a retry
+        # at the listed price, including the amount in the resource URL.
+        return invoice()
+
     async def settle_and_credit(nonce, settlement_tx, payer, settled_value):
         # EIP-3009 signs for the AMOUNT THE CLIENT CHOSE, which may exceed the
         # quoted invoice price. Credit the QUOTE only: an overpay stays in the
@@ -553,8 +575,6 @@ async def x402_paywall(request: Request) -> JSONResponse:
         ok = await ledger.finalize_x402_paywall(
             nonce, settlement_tx, owner_tg, int(raw_item), credit_amount, payer, pay_addr
         )
-        if ok:
-            await ledger.mark_x402_invoice_credited(invoice_id)
         return ok
 
     spec = await _run_spec_payment(request, owner_tg, price_micro, resource,
@@ -584,7 +604,6 @@ async def x402_paywall(request: Request) -> JSONResponse:
     res = await ledger.x402_paywall_purchase(owner_tg, int(raw_item), tx_hash, price_micro, verified['sender'], pay_addr)
     if res == 'replay':
         return JSONResponse(status_code=409, content={'detail': 'payment already processed'})
-    await ledger.mark_x402_invoice_credited(invoice_id)
     return JSONResponse(status_code=200, content={'status': 'ok', 'item': {'id': int(raw_item), 'title': item['title'], 'amount_usdc': float(Decimal(verified['amount_micro']) / Decimal(MICRO)), 'sender': verified['sender'], 'tx_hash': tx_hash}, 'content': item['content']})
 
 async def _resolve_recipient(recipient: str) -> int | None:

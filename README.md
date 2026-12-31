@@ -2,24 +2,57 @@
 
 > **Languages:** [English](README.md) · [Русский](README.ru.md)
 
-A Telegram bot that turns any chat or community into a financial ecosystem:
-**instant USDC tips, Polymarket-style prediction markets with live AMM odds,
-an AI assistant, paywalled content, and per-user wallets** — all on Base.
-Core tips use the official USDC contract and instant internal accounting backed
-by public proof-of-reserves. Optional on-chain prediction markets and ERC-4337
-smart wallets use the contracts listed below; the contracts have not been
-externally audited.
+Tippy lets Telegram community members thank someone for a helpful reply
+with a USDC tip. Tips move between custodial balances on an internal ledger.
+Deposits and withdrawals connect those balances to USDC on Base.
+
+[Try the one-minute English demo](https://tippy-on-base.pages.dev/review/) · [Explore the Mini App preview](https://tippy-on-base.pages.dev/app/)
+
+Both previews use simulated data. No wallet or real funds are required.
+The contracts have not been externally audited. The demo does not verify
+live custody, solvency, transaction attribution or mainnet activity.
 
 **Made by [@ssrjkk](https://github.com/ssrjkk).**
 
 **Author:** [@ssrjkk](https://t.me/ssrjkk) · [@b2wmain](https://t.me/b2wmain) · [X / Twitter](https://x.com/ludych1) · [GitHub](https://github.com/ssrjkk)
 
-**Links:** [Telegram Bot](https://t.me/tippy_on_base_bot) · [Landing](https://tippy-egi.pages.dev/)
+**Links:** [Telegram Bot](https://t.me/tippy_on_base_bot) · [Landing](https://tippy-on-base.pages.dev/)
 
 **Whitepaper:** [docs/WHITEPAPER.md](docs/WHITEPAPER.md) — the full function inventory,
 the growth roadmap, and what the product can earn (grants, subscriptions, fees).
 
 ---
+
+## Try the demo
+
+Build the public Cloudflare Pages archive with `python deploy/build_pages.py` from the repository root. Upload `Tippy-Pages.zip` to a static Pages project. The archive includes the landing page, `/app/` and `/review/`. Both app entry points run in demo mode even without a query string. No server configuration is needed.
+
+To verify the archive locally, install the browser dependency in a development
+environment and run the commands below. The check opens the packaged pages in an
+offline Chromium context and checks navigation, tip retries, fees, refunds and
+balance conservation at four screen sizes.
+
+```bash
+python -m pip install playwright==1.60.0
+python -m playwright install chromium
+python tests/check_pages.py Tippy-Pages.zip
+```
+
+Use Git and Python 3.12. The local preview serves only the static interface.
+It needs no account, database, API keys or funds.
+
+```bash
+git clone https://github.com/ssrjkk/tippy-on-base.git
+cd tippy-on-base
+python -m http.server 8000 --bind 127.0.0.1 --directory web/static
+```
+
+1. Open the [dashboard](http://127.0.0.1:8000/?demo=1) to explore sample markets.
+2. Open the [Mini App](http://127.0.0.1:8000/app.html?demo=1) to review a sample balance and transaction history.
+
+Keep `?demo=1` in both URLs. The preview is read-only. All figures are simulated,
+including balances. Sign-in and transfers are unavailable. Press Ctrl+C to stop.
+For a working backend, see [Installation](#installation).
 
 ## Screenshots
 
@@ -102,7 +135,9 @@ the growth roadmap, and what the product can earn (grants, subscriptions, fees).
 - `/wallet` — built-in custodial wallet, export/import by seed phrase
 - `/withdraw <address> <amount>` — on-chain payout (1% fee, min 1 USDC, ≤5/day),
   staged behind an explicit Confirm tap before anything is debited,
-  full auto-refund for stuck/reverted transactions
+  refund of principal and fee on a verified revert, skipped payout or timeout
+  before a hash is bound. Signed payouts with missing receipts remain pending
+  for [reconciliation](docs/OPERATIONS.md#withdrawal-reconciliation).
 - `/tx <hash>` — look up any Base transaction and decode its USDC transfer
 
 ### Basenames (on-chain identity on Base)
@@ -157,7 +192,6 @@ the growth roadmap, and what the product can earn (grants, subscriptions, fees).
 - **Per-user Smart Accounts** via CREATE2 (`SmartAccountFactory`) — deterministic
   counterfactual addresses; no ETH needed from the user
 - **VerifyingPaymaster sponsors gas** — users tip/trade without ever holding ETH
-  (Base Sepolia proven: direct `handleOps` and gasless paymaster UserOps, status=1)
 - **The operator holds the keys, not the user** — `SmartAccount.owner` is the relayer
   address (`bot/smart_wallet.py::_owner`, derived from `HOT_WALLET_KEY`), and that key
   signs every UserOperation. Gasless is what the user pays with custody; the same rule
@@ -197,32 +231,17 @@ When the paymaster is enabled, new wallets get 10 sponsored transactions.
 
 **Why it matters:** the schedule lives in the bot's own Postgres and an hourly watcher debits the internal USDC balance — no external billing service, nothing to renew by hand. Creators use it for patronage, communities for paid memberships.
 
-#### 3. Creator Revenue Shares
-**Issue internal revenue-share units that distribute creator earnings to holders.**
+#### 3. Creator tokens
 
-- `/createtoken <name> <SYMBOL> <supply> <price>` — create a PostgreSQL-backed creator token
-- These units are not ERC-20 tokens and do not move on-chain
-- `/buytoken <token_id> <amount>` — buy a creator's tokens
-- `/claim <token_id>` — claim your share of their revenue
-- When creators earn (tips, market winnings), revenue automatically splits:
-  - Proportional to holder balance
-  - No manual distribution needed
-  - Dividends accrue per second
+These units exist in the PostgreSQL ledger. Purchases transfer the price from
+the buyer to the creator. Holding a unit does not guarantee a return.
 
-```
-/createtoken "My Token" MTK 1000000 0.10
--> Token created! ID: ct_123456_1790013544
-   Holders receive dividends from your earnings automatically.
+- `/createtoken <name> <SYMBOL> <supply> <price>` creates an internal token.
+- `/buytoken <token_id> <amount>` purchases units using the buyer's USDC balance.
+- `/claim <token_id>` moves an existing dividend allocation to the holder's balance once.
 
-/buytoken ct_123456_1790013544 1000
--> Bought 1000 tokens for $100.00!
-
-[Creator earns $50 in tips]
--> Dividend auto-distributed: $0.05 per token
-
-/claim ct_123456_1790013544
--> Claimed $50.00 in dividends!
-```
+No automatic split of tips or market winnings is enabled. The allocation helper
+requires separately funded backing and is not connected to live revenue events.
 
 ### On-chain treasury (TipBotVault)
 - Users deposit USDC into the vault contract — visible to anyone on Base
@@ -363,7 +382,7 @@ tests/                  real Postgres, real dispatcher, real crypto, local EVM
 
 ```bash
 python -m ruff check bot web tests deploy agent scripts alembic
-python -m pytest -q -m "not production"   # 1568 tests (1 skipped in CI)
+python -m pytest -q -m "not production"   # 1591 tests (1 skipped in CI)
 ```
 
 Tests need a PostgreSQL 16 on `localhost:5432` with a `tipbot` role (password
@@ -373,12 +392,33 @@ session, so the dev database is never touched. Point `TEST_DATABASE_URL` and
 199 `production`-marked tests are excluded from this run — they check the
 deployed site and belong to the `Prod Health Check` workflow.
 
+### Rehearse the withdrawal path locally
+
+Use a disposable PostgreSQL instance with the test database settings above.
+This command selects Base Sepolia identifiers for the local signing and event
+checks. It uses simulated Telegram and RPC responses. No live wallet or funds
+are needed.
+
+```bash
+EXPECTED_CHAIN_ID=84532 USDC_ADDRESS=0x036CbD53842c5426634e7929541eC2318f3dCF7e \
+python -m pytest -q -m "not production" \
+  tests/test_e2e.py::test_e2e_deposit_reorg_after_downtime \
+  tests/test_e2e.py::test_e2e_rewind_quarantines_verified_deposit_across_restart \
+  tests/test_e2e.py::test_e2e_multiple_incoming_transfers_per_transaction \
+  tests/test_e2e.py::test_e2e_incomplete_deposit_scan_preserves_checkpoint \
+  tests/test_e2e.py::test_e2e_user_journey_deposit_tip_withdraw \
+  tests/test_e2e.py::test_e2e_vault_reconciles_each_recipient_after_restart \
+  tests/test_e2e.py::test_e2e_withdraw_refund_paths
+```
+
+### Test coverage
+
 What is tested *for real* (not mocked): money conservation across every flow
 (tips, fees, refunds, parimutuel payouts, rain, **AMM buy/sell/resolve/cancel**
 — balances + escrows always sum to deposits), deposit-security (claiming
 someone else's tx is rejected), fee math, real signature recovery, the full
 aiogram dispatcher with real Update objects, USDC ABI decoding, the FastAPI
-dashboard against a real ledger, background watchers, 15 end-to-end scenarios,
+dashboard against a real ledger, background watchers, 20 end-to-end scenarios,
 and 13 TipBotVault tests on a local EVM (eth-tester + py-evm, real compiled
 bytecode). Only external networks are mocked (Telegram transport, RPC) —
 `tests/conftest.py` pins the chain endpoint to a refused port, because a test
@@ -427,7 +467,7 @@ worst-case payout.
   deterministic EIP-1167 proxy per `tg_id`, `bot/main.py` sweeps it into the hot wallet, and
   `/deposit` prints it. Off until the operator sets `CREATE2_SAFE_DEPOSITS=1` with a deployed
   `CREATE2_FACTORY_ADDRESS`; both `.env.example` and `deploy/prod.env.example` ship the flag at 0.
-- ~~Smart Wallet (ERC-4337) + gasless paymaster~~ core shipped and proven on Base Sepolia:
+- ~~Smart Wallet (ERC-4337) + gasless paymaster~~ core implementation for Base Sepolia:
   `contracts/SmartAccount.sol`, `contracts/SmartAccountFactory.sol` and
   `contracts/VerifyingPaymaster.sol`, driven by `bot/smart_wallet.py`. Off until the operator
   sets `SMART_WALLET_ENABLED=1` with a deployed factory and paymaster. Multi-signature control
@@ -458,24 +498,38 @@ Built on [Base](https://base.org) · Powered by USDC
 
 ## Installation
 
+For the backend, clone the repository as above. From its root, use Python 3.12
+in a virtual environment and a dedicated PostgreSQL 16 database owned by the
+application role. The application runs migrations when it opens the ledger.
+
 ```bash
-git clone https://github.com/ssrjkk/tippy-on-base.git
-cd tippy-on-base
-python -m pip install -r requirements.txt -r requirements-dev.txt
-cp .env.example .env        # then fill in BOT_TOKEN and the wallet keys
+python -m pip install -r requirements.txt
+test -e .env || cp .env.example .env
 ```
+
+Set `DATABASE_URL` to your database. The sample host `db` is internal to Compose.
+For a local PostgreSQL instance use its local address. Set `WEB_HOST=127.0.0.1`.
+Configure `BOT_TOKEN`, `BOT_USERNAME`, `BASE_RPC_URL` and a dedicated
+`HOT_WALLET_KEY`. Generate separate random values for `WALLET_ENC_KEY` and
+`SECRET_KEY` as described in `.env.example`. Set `METRICS_ALLOW_LOOPBACK=1` for
+local checks. Keep `WEBHOOK_URL` empty for polling. Opening the Mini App from
+Telegram requires a public HTTPS origin in `MINI_APP_URL`.
+The template targets Base mainnet. Use the [demo](#try-the-demo) for a simulated session.
+Install `requirements-dev.txt` for tests and development tooling.
 
 ## Usage
 
+Validate the configuration with `python scripts/validate_env.py`, then choose one mode.
+
 ```bash
-python deploy/run.py                      # bot + dashboard in one process
-python -m bot.main                        # bot only (long polling)
-python -m uvicorn web.server:app          # dashboard only, on WEB_HOST:WEB_PORT
+python -m deploy.run                      # polling bot and dashboard
+python -m bot.main                        # polling bot only with WEBHOOK_URL empty
+python -m deploy.run --web-only           # dashboard and API, still requires valid config
 ```
 
-The dashboard listens on `WEB_HOST:WEB_PORT` (`0.0.0.0:8000` by default) and the
-bot answers in Telegram; `docs/DEPLOY.md` covers the server, `docs/CLOUDFLARE.md`
-the Pages front.
+With the local settings above, check [health](http://127.0.0.1:8000/api/health)
+for `"status": "ok"` and `"db": "ok"`. See [server deployment](docs/DEPLOY.md)
+and [Cloudflare Pages](docs/CLOUDFLARE.md) for hosting.
 
 ---
 

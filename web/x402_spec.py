@@ -33,8 +33,8 @@ import time
 
 from eth_account import Account
 from eth_account.messages import encode_typed_data
+from hexbytes import HexBytes
 from web3 import Web3
-from web3.exceptions import TimeExhausted
 
 from bot import config
 
@@ -226,11 +226,7 @@ EIP3009_ABI = [
 
 
 class UncertainSettlement(Exception):
-    """send_raw_transaction failed AMBIGUOUSLY (timeout after the node
-    accepted, connection drop). The tx hash is known; the settlement may or
-    may not land. The caller MUST NOT free the authorization reservation —
-    the payment may still be settled on-chain and crediting it later is the
-    only correct outcome."""
+    """Keep the reservation if broadcast or receipt verification was inconclusive."""
 
     def __init__(self, tx_hash: str):
         super().__init__(f"settlement broadcast uncertain for tx {tx_hash}")
@@ -258,21 +254,13 @@ def settle_eip3009(auth: dict, signature: str, pay_to: str) -> dict:
     """
     from bot import base
 
-    base.assert_base_chain_sync()
     w3 = base.w3
+    base._check_settlement_chain(w3)
     usdc = w3.eth.contract(
         address=Web3.to_checksum_address(config.USDC_ADDRESS), abi=EIP3009_ABI
     )
     acct = w3.eth.account.from_key(config.HOT_WALLET_KEY)
-    # The nonce read, tx build AND broadcast must all happen under the shared
-    # hot-wallet _send_lock: every other hot-wallet send (withdrawal, batch
-    # flush, gas drip, x402 sweep, CREATE2, owner op) reads the nonce and
-    # broadcasts under the SAME lock. Reading the nonce outside the lock but
-    # broadcasting inside lets a concurrent send consume that nonce first, so
-    # this settlement would broadcast a stale nonce that replaces/drops the
-    # other tx — the other tx's pre-persisted hash then never confirms and its
-    # pending-watcher refunds it, while this settlement (real money) landed:
-    # a double-pay. Building inside the lock makes nonce and broadcast atomic.
+    # Serialize nonce selection through broadcast with other local hot-wallet sends.
     from bot.base import _send_lock  # shared hot-wallet send lock
 
     with _send_lock:
@@ -306,54 +294,79 @@ def settle_eip3009(auth: dict, signature: str, pay_to: str) -> dict:
         try:
             w3.eth.send_raw_transaction(signed.raw_transaction)
         except Exception as e:
-            # Deterministic rejections: the tx never entered the mempool,
-            # so no on-chain state changed. The caller may free the auth
-            # reservation immediately (no reconciliation needed).
-            err = str(e).lower()
-            _DETERMINISTIC = (
-                'nonce already', 'nonce too low', 'nonce has',
-                'replacement transaction underpriced',
-                'insufficient funds', 'insufficient eth',
-                'execution reverted',
-            )
-            if any(s in err for s in _DETERMINISTIC):
-                raise RuntimeError(f'broadcast rejected: {e}') from e
-            # Ambiguous: connection drop after node accepted, timeout,
-            # or unknown error — the tx may or may not have landed.
+            # A provider retry can return "nonce too low" after the original
+            # request landed. Let reconciliation inspect the authorization.
             raise UncertainSettlement(tx_hash) from e
     try:
         receipt = w3.eth.wait_for_transaction_receipt(tx_hash, timeout=60)
-    except (TimeExhausted, TimeoutError) as e:
-        # The broadcast was accepted but the tx never confirmed in time — it
-        # may still be pending or land later. Ambiguous, exactly like an
-        # uncertain broadcast: the reservation MUST stay and the reconcile
-        # sweep finalizes or releases it by the on-chain nonce state.
+        settled = _settlement_value(w3, receipt, tx_hash, auth["from"], auth["nonce"], pay_to)
+        if settled is not None and settled != int(auth["value"]):
+            raise ValueError("settled value differs from signed authorization")
+    except Exception as e:
+        # After broadcast only a matching, canonical revert can free the
+        # reservation immediately. Missing events and transport errors cannot.
         raise UncertainSettlement(tx_hash) from e
-    if not receipt.get("status"):
+    if settled is None:
         raise RuntimeError("settlement reverted (nonce already used, or blacklisted payer)")
-    # The settled value is what the token actually moved to the receive
-    # address — parse the receipt instead of trusting the authorization.
-    receive = pay_to.lower()
-    settled = 0
-    for lg in receipt.get("logs", []):
-        if str(lg.get("address", "")).lower() != config.USDC_ADDRESS.lower():
+    return {"tx": tx_hash, "value": settled}
+
+
+def _settlement_value(w3, receipt, tx_hash: str | bytes, payer: str, nonce: bytes, pay_to: str) -> int | None:
+    """Match a direct EIP-3009 authorization and its transfer. Only a revert returns None."""
+    from bot import base
+
+    base._check_settlement_chain(w3)
+    tx = HexBytes(tx_hash)
+    height, position = receipt["blockNumber"], receipt["transactionIndex"]
+    status = receipt["status"]
+    if (len(tx) != 32 or HexBytes(receipt["transactionHash"]) != tx
+            or receipt["to"].lower() != config.USDC_ADDRESS.lower()
+            or type(status) is not int or status not in (0, 1)
+            or type(height) is not int or height < 1 or type(position) is not int):
+        raise ValueError("invalid x402 receipt")
+    block = base._canonical_block(height)
+    if (HexBytes(receipt["blockHash"]) != HexBytes(block["hash"])
+            or not 0 <= position < len(block["transactions"])
+            or HexBytes(block["transactions"][position]) != tx):
+        raise ValueError("noncanonical x402 receipt")
+    if status == 0:
+        if receipt["logs"] != []:
+            raise ValueError("inconsistent reverted x402 receipt")
+        return None
+
+    usdc = w3.eth.contract(address=Web3.to_checksum_address(config.USDC_ADDRESS),
+                           abi=AUTHORIZATION_USED_ABI + TRANSFER_EVENT_ABI)
+    used = transfers = 0
+    settled = None
+    for lg in receipt["logs"]:
+        if lg["address"].lower() != config.USDC_ADDRESS.lower():
             continue
+        if (lg.get("removed", False) is not False or HexBytes(lg["transactionHash"]) != tx
+                or lg["blockNumber"] != height or lg["transactionIndex"] != position
+                or HexBytes(lg["blockHash"]) != HexBytes(block["hash"])):
+            raise ValueError("unrelated x402 event")
+        topic = HexBytes(lg["topics"][0])
+        if topic == HexBytes(usdc.events.AuthorizationUsed.topic):
+            authorization = usdc.events.AuthorizationUsed().process_log(lg)["args"]
+            if authorization["authorizer"].lower() != payer.lower() or authorization["nonce"] != nonce:
+                raise ValueError("mismatched x402 authorization")
+            used += 1
+            continue
+        if topic != HexBytes(usdc.events.Transfer.topic):
+            continue
+        transfers += 1
         try:
-            ev = w3.eth.contract(
-                address=Web3.to_checksum_address(config.USDC_ADDRESS), abi=TRANSFER_EVENT_ABI
-            ).events.Transfer().process_log(lg)
+            ev = usdc.events.Transfer().process_log(lg)
         except Exception as e:
-            # A Transfer this settlement receipt carries that will not decode is
-            # money the invoice says it moved and cannot show — the raise below
-            # would then claim "no USDC moved" about a receipt that may hold some.
             log.error("USDC Transfer log of settlement tx %s will not decode: %s",
                       receipt.get("transactionHash", "?"), e)
             continue
-        if str(ev["args"]["to"]).lower() == receive:
-            settled += int(ev["args"]["value"])
-    if settled == 0:
-        raise RuntimeError("settlement confirmed but no USDC moved to the receive address")
-    return {"tx": tx_hash, "value": settled}
+        args = ev["args"]
+        if args["from"].lower() == payer.lower() and args["to"].lower() == pay_to.lower():
+            settled = int(args["value"])
+    if used != 1 or transfers != 1 or not settled:
+        raise ValueError("missing or ambiguous x402 settlement evidence")
+    return settled
 
 
 TRANSFER_EVENT_ABI = [
@@ -413,9 +426,8 @@ def find_settlement_by_nonce(payer: str, nonce: bytes, pay_to: str,
     'auth:<nonce>' with no tx hash. This scans AuthorizationUsed events for
     (payer, nonce) and parses the USDC Transfer in the same receipt.
 
-    Returns {"tx", "value"} or None when the nonce is NOT burned (the payer
-    may re-sign). Raises nothing — RPC failures return None and the next
-    sweep retries.
+    Search the most recent blocks first, within the same RPC range limit
+    used by deposit scans. Incomplete or unconfirmed evidence stays queued.
     """
     from bot import base
 
@@ -426,37 +438,25 @@ def find_settlement_by_nonce(payer: str, nonce: bytes, pay_to: str,
             abi=EIP3009_ABI + AUTHORIZATION_USED_ABI + TRANSFER_EVENT_ABI,
         )
         latest = w3.eth.get_block("latest")["number"]
-        start = from_block or max(0, latest - 200_000)
+        start = max(0, latest - 200_000) if from_block is None else from_block
         payer_topic = "0x" + Web3.to_checksum_address(payer).lower().replace("0x", "").rjust(64, "0")
         nonce_topic = "0x" + nonce.hex()
-        logs = w3.eth.get_logs({
-            "fromBlock": start,
-            "toBlock": latest,
-            "address": Web3.to_checksum_address(config.USDC_ADDRESS),
-            "topics": [
-                usdc.events.AuthorizationUsed.topic,
-                payer_topic,
-                nonce_topic,
-            ],
-        })
-        for lg in logs:
-            rcpt = w3.eth.wait_for_transaction_receipt(lg["transactionHash"], timeout=30)
-            if not rcpt.get("status"):
-                continue
-            settled = 0
-            for tl in rcpt.get("logs", []):
-                if str(tl.get("address", "")).lower() != config.USDC_ADDRESS.lower():
-                    continue
-                try:
-                    ev = usdc.events.Transfer().process_log(tl)
-                except Exception as e:
-                    log.error("USDC Transfer log of tx %s scanned for reconciliation "
-                              "will not decode: %s", tl.get("transactionHash", "?"), e)
-                    continue
-                if str(ev["args"]["to"]).lower() == pay_to.lower():
-                    settled += int(ev["args"]["value"])
-            if settled:
-                return {"tx": "0x" + lg["transactionHash"].hex(), "value": settled}
+        size = config.DEPOSIT_SCAN_CHUNK_BLOCKS
+        for end in range(latest, start - 1, -size):
+            logs = w3.eth.get_logs({
+                "fromBlock": max(start, end - size + 1),
+                "toBlock": end,
+                "address": Web3.to_checksum_address(config.USDC_ADDRESS),
+                "topics": [usdc.events.AuthorizationUsed.topic, payer_topic, nonce_topic],
+            })
+            for lg in logs:
+                tx_hash = HexBytes(lg["transactionHash"])
+                receipt = w3.eth.get_transaction_receipt(tx_hash)
+                if latest - receipt["blockNumber"] < config.DEPOSIT_CONFIRM_BLOCKS:
+                    return None
+                settled = _settlement_value(w3, receipt, tx_hash, payer, nonce, pay_to)
+                if settled:
+                    return {"tx": "0x" + tx_hash.hex(), "value": settled}
         return None
     except Exception as e:
         log.warning("x402 reconciliation scan failed: %s", e)
@@ -485,6 +485,7 @@ def authorization_burned(payer: str, nonce: bytes) -> bool | None:
 
     try:
         w3 = base.w3
+        base._check_settlement_chain(w3)
         usdc = w3.eth.contract(
             address=Web3.to_checksum_address(config.USDC_ADDRESS),
             abi=EIP3009_ABI + AUTH_STATE_ABI,

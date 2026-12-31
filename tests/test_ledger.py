@@ -438,6 +438,8 @@ def test_reserve_withdraw_atomic(ledger):
 def test_record_withdraw_fee_logs(ledger):
     fund(ledger, ALICE, 10_000_000)
     wd_id, _ = ledger.reserve_withdraw(ALICE, "0x" + "b" * 40, 5_000_000, 50_000)
+    assert ledger.claim_withdraw_batch([wd_id]) == [wd_id]
+    ledger.set_withdraw_pending_hash(wd_id, "0x" + "f" * 64)
     ledger.mark_withdraw_done(wd_id, "0x" + "f" * 64)
     rows = ledger.history(ALICE, 10)
     kinds = [r["kind"] for r in rows]
@@ -463,6 +465,7 @@ def test_reserve_withdraw_blocked_destinations(ledger, monkeypatch):
     monkeypatch.setattr(config, "X402_RECEIVE_ADDRESS", "0x" + "c" * 40)
     for dest in (
         "0x" + "0" * 40,                    # burn / zero address
+        config.USDC_ADDRESS.lower(),        # USDC token itself
         str(hot_wallet()).lower(),          # self-send to the hot wallet
         "0x" + "a" * 40,                    # vault contract
         "0x" + "c" * 40,                    # x402 receive pool
@@ -474,7 +477,7 @@ def test_reserve_withdraw_blocked_destinations(ledger, monkeypatch):
         "SELECT COUNT(*) AS c FROM suspicious_activity WHERE tg_id = %s AND kind = 'withdraw_blocked'",
         (ALICE,),
     ).fetchone()
-    assert int(flag["c"]) == 4
+    assert int(flag["c"]) == 5
     # The flag names WHY, so an operator reading the audit trail sees the same
     # reason the user was shown rather than a generic "blocked".
     reasons = [
@@ -484,7 +487,7 @@ def test_reserve_withdraw_blocked_destinations(ledger, monkeypatch):
             "WHERE tg_id = %s AND kind = 'withdraw_blocked' ORDER BY id", (ALICE,)
         ).fetchall()
     ]
-    assert reasons == ["zero", "hot_wallet", "vault", "x402"]
+    assert reasons == ["zero", "usdc", "hot_wallet", "vault", "x402"]
     assert ledger.reserve_withdraw(ALICE, "0x" + "b" * 40, 1_000_000, 0)[1] == ""
 
 
@@ -501,6 +504,8 @@ def test_reserve_withdraw_daily_limit_atomic(ledger):
 def test_mark_withdraw_done_preserves_existing_hash(ledger):
     fund(ledger, ALICE, 10_000_000)
     wd_id, _ = ledger.reserve_withdraw(ALICE, "0x" + "b" * 40, 5_000_000, 50_000)
+    assert ledger.claim_withdraw_batch([wd_id]) == [wd_id]
+    ledger.set_withdraw_pending_hash(wd_id, "0x" + "f" * 64)
     ledger.mark_withdraw_done(wd_id, "0x" + "f" * 64)
     # An empty placeholder must never wipe the real on-chain hash.
     ledger.mark_withdraw_done(wd_id, "")
@@ -543,6 +548,18 @@ def test_stage_withdraw_replaces_previous(ledger):
     assert ledger.take_withdraw(ALICE, first) is None
 
 
+def test_failed_stage_preserves_previous_confirmation(ledger, monkeypatch):
+    """A failed replacement must roll back both the deletion and the staging lock."""
+    first = ledger.stage_withdraw(ALICE, RACE_ADDR, 1_000_000, 0)
+    other = ledger.stage_withdraw(BOB, RACE_ADDR, 5_000_000, 0)
+    with monkeypatch.context() as collision:
+        collision.setattr("bot.ledger._withdraw.secrets.token_hex", lambda _: other)
+        with pytest.raises(psycopg.errors.UniqueViolation):
+            ledger.stage_withdraw(ALICE, RACE_ADDR, 2_000_000, 0)
+    assert ledger.take_withdraw(ALICE, first)["amount_micro"] == 1_000_000
+    assert ledger.take_withdraw(BOB, other)["amount_micro"] == 5_000_000
+
+
 def test_take_withdraw_rejects_other_users_token(ledger):
     token = ledger.stage_withdraw(ALICE, "0x" + "b" * 40, 1_000_000, 0)
     # Bob guessing Alice's token must neither read nor consume her stage.
@@ -577,7 +594,7 @@ def test_liabilities_and_pending_deposits(ledger):
     assert ledger.pending_deposit_total() == 0
     fund(ledger, ALICE, 12_000_000)
     fund(ledger, BOB, 3_000_000)
-    ledger.record_pending("0x" + "5" * 64, "0xowner", 7_000_000)
+    ledger.record_pending("0x" + "5" * 64, "0xowner", 7_000_000, block=100, cutoff=490)
     assert ledger.total_liabilities() == 22_000_000
     assert ledger.pending_deposit_total() == 7_000_000
     # Once claimed, it moves from pending into a user balance.
@@ -592,7 +609,7 @@ def test_liabilities_and_pending_deposits(ledger):
 
 
 def test_record_pending_and_claim_flow(ledger):
-    ledger.record_pending("0x" + "1" * 64, "0xsender", 5_000_000)
+    ledger.record_pending("0x" + "1" * 64, "0xsender", 5_000_000, block=100, cutoff=490)
     # Unknown tx.
     assert ledger.claim(ALICE, "0x" + "0" * 64) == (False, 0, "", "not_found")
     # Not linked yet -> cannot claim a deposit from an unowned wallet.
@@ -608,7 +625,7 @@ def test_record_pending_and_claim_flow(ledger):
 
 def test_claim_theft_attempt_rejected(ledger):
     """The tx hash is public on-chain, so only the wallet owner may claim."""
-    ledger.record_pending("0x" + "9" * 64, "0xvictim", 10_000_000)
+    ledger.record_pending("0x" + "9" * 64, "0xvictim", 10_000_000, block=100, cutoff=490)
     # BOB knows the tx hash but owns neither wallet.
     assert ledger.claim(BOB, "0x" + "9" * 64) == (False, 0, "0xvictim", "not_owner")
     assert ledger.balance(BOB) == Decimal("0")
@@ -623,20 +640,20 @@ def test_claim_theft_attempt_rejected(ledger):
 
 
 def test_claim_for_sender_autoclaims_all(ledger):
-    ledger.record_pending("0x" + "2" * 64, "0xowner", 1_000_000)
-    ledger.record_pending("0x" + "3" * 64, "0xowner", 2_000_000)
-    ledger.record_pending("0x" + "4" * 64, "0xowner", 3_000_000)
+    ledger.record_pending("0x" + "2" * 64, "0xowner", 1_000_000, block=100, cutoff=490)
+    ledger.record_pending("0x" + "3" * 64, "0xowner", 2_000_000, block=100, cutoff=490)
+    ledger.record_pending("0x" + "4" * 64, "0xowner", 3_000_000, block=100, cutoff=490)
     # ALICE links 0xowner and manually claims one of the deposits.
     nonce = ledger.new_link_nonce(ALICE, "0xowner")
     assert ledger.confirm_link(ALICE, "0xowner", nonce)
     assert ledger.claim(ALICE, "0x" + "2" * 64) == (True, 1_000_000, "0xowner", "")
 
-    claimed = ledger.claim_for_sender(BOB, "0xOWNER")  # case-insensitive match
+    assert ledger.claim_for_sender(BOB, "0xOWNER") == []  # stale routing decision
+    claimed = ledger.claim_for_sender(ALICE, "0xOWNER")  # case-insensitive match
     assert len(claimed) == 2
-    assert ledger.balance(BOB) == Decimal("5.000000")
-    assert ledger.balance(ALICE) == Decimal("1.000000")
-    # Nothing left to claim.
-    assert ledger.claim_for_sender(BOB, "0xowner") == []
+    assert ledger.balance(BOB) == 0
+    assert ledger.balance(ALICE) == Decimal("6.000000")
+    assert ledger.claim_for_sender(ALICE, "0xowner") == []
 
 
 def _audit_rows(ledger, action):
@@ -664,13 +681,16 @@ def test_refused_withdraw_writes_no_audit_entry(ledger):
 
 def test_claim_for_sender_audits_only_claimed_rows(ledger):
     for h, amt in (("6", 1_000_000), ("7", 2_000_000), ("8", 3_000_000)):
-        ledger.record_pending("0x" + h * 64, "0xowner", amt)
+        ledger.record_pending("0x" + h * 64, "0xowner", amt, block=100, cutoff=490)
     nonce = ledger.new_link_nonce(ALICE, "0xowner")
     assert ledger.confirm_link(ALICE, "0xowner", nonce)
     assert ledger.claim(ALICE, "0x" + "6" * 64)[0] is True
 
-    claimed = ledger.claim_for_sender(BOB, "0xowner")
-    batch = [r for r in _audit_rows(ledger, "deposit") if r["user_id"] == BOB]
+    assert ledger.claim_for_sender(BOB, "0xowner") == []
+    assert len(_audit_rows(ledger, "deposit")) == 1
+    claimed = ledger.claim_for_sender(ALICE, "0xowner")
+    batch = _audit_rows(ledger, "deposit")[1:]
+    assert all(r["user_id"] == ALICE for r in batch)
     assert sorted(r["metadata"]["tx_hash"] for r in batch) == sorted(c["tx_hash"] for c in claimed)
     assert len(batch) == 2
 
@@ -693,25 +713,28 @@ def test_claim_for_sender_respects_maturity_block(ledger):
     """Deposits may only be credited once the confirming block has been reached.
     A too-recent deposit stays pending (visible to x402, never credited to the
     user) until a later sweep with a higher cutoff claims it."""
-    ledger.record_pending("0x" + "6" * 64, "0xowner", 11_000_000, block=490)
-    ledger.record_pending("0x" + "7" * 64, "0xowner", 22_000_000, block=500)
-    # Legacy rows (block NULL) are treated as pre-confirmed.
-    ledger.record_pending("0x" + "8" * 64, "0xowner", 33_000_000)
+    ledger.record_pending("0x" + "6" * 64, "0xowner", 11_000_000, block=490, cutoff=490)
+    ledger.record_pending("0x" + "7" * 64, "0xowner", 22_000_000, block=500, cutoff=490)
+    legacy = "0x" + "8" * 64
+    ledger._conn.execute(
+        "INSERT INTO pending_deposits (tx_hash, sender, amount_micro) VALUES (%s, %s, %s)",
+        (legacy, "0xowner", 33_000_000),
+    )
+    ledger._conn.commit()
     nonce = ledger.new_link_nonce(ALICE, "0xowner")
     assert ledger.confirm_link(ALICE, "0xowner", nonce)
-
-    # Sweep at head=500 with CONFIRM=10 -> only blocks <= 490 are mature.
     claimed = ledger.claim_for_sender(ALICE, "0xOWNER", maturity_block=490)
-    assert {c["tx_hash"] for c in claimed} == {"0x" + "6" * 64, "0x" + "8" * 64}
-    assert ledger.balance(ALICE) == Decimal("44.000000")  # 11M + 33M
-
-    # The too-recent deposit (block 500) is still pending, not double-claimed.
-    assert ledger.claim_for_sender(ALICE, "0xowner", maturity_block=490) == []
-
-    # A later sweep (head advanced to 510) matures block-500 deposit.
+    assert {c["tx_hash"] for c in claimed} == {"0x" + "6" * 64}
+    assert ledger.balance(ALICE) == Decimal("11.000000")
+    assert ledger.claim(ALICE, legacy)[3] == "not_mature"
+    # Advancing the head alone cannot prove a transfer survived a reorg.
+    assert ledger.claim_for_sender(ALICE, "0xowner", maturity_block=500) == []
+    assert ledger.claim(ALICE, "0x" + "7" * 64, maturity_block=500)[3] == "not_mature"
+    ledger.record_pending("0x" + "7" * 64, "0xowner", 22_000_000, block=500, cutoff=500)
+    assert ledger.claim_for_sender(ALICE, "0xowner", maturity_block=499) == []
     later = ledger.claim_for_sender(ALICE, "0xowner", maturity_block=500)
     assert {c["tx_hash"] for c in later} == {"0x" + "7" * 64}
-    assert ledger.balance(ALICE) == Decimal("66.000000")
+    assert ledger.balance(ALICE) == Decimal("33.000000")
 
 
 def test_history_records_kinds(ledger):
@@ -1959,7 +1982,7 @@ def test_token_trade_downgrade_preserves_financial_history(monkeypatch, has_trad
     assert "token_sale" in str(connection.execute.call_args.args[0])
 
 
-def test_env_py_still_reads_database_url_for_a_plain_cli_run(ledger, monkeypatch):
+def test_env_py_still_reads_database_url_for_a_plain_cli_run(ledger, monkeypatch, capsys):
     """`alembic upgrade head` from the docker entrypoint passes no attributes."""
     import pathlib
 
@@ -1971,6 +1994,23 @@ def test_env_py_still_reads_database_url_for_a_plain_cli_run(ledger, monkeypatch
     monkeypatch.setenv("DATABASE_URL", TEST_DB_URL)
     command.upgrade(Config(str(ini)), "head")
     assert _alembic_stamp(ledger)
+
+    from sqlalchemy.engine import make_url
+
+    url = make_url(TEST_DB_URL).set(password="test@only%secret").update_query_dict(
+        {"application_name": "querymarker@private"}
+    )
+    # Verify interpolation and logging without using altered credentials to connect.
+    db_url = url.render_as_string(hide_password=False)
+    monkeypatch.setenv("DATABASE_URL", db_url)
+    monkeypatch.setenv("ALEMBIC_LOCK_TIMEOUT_MS", "invalid")
+    cfg = Config(str(ini))
+    with pytest.raises(SystemExit, match="ALEMBIC_LOCK_TIMEOUT_MS"):
+        command.upgrade(cfg, "head")
+    assert make_url(cfg.get_main_option("sqlalchemy.url")).password == "test@only%secret"
+    logged = capsys.readouterr().err
+    assert "migrating host=" in logged
+    assert "querymarker" not in logged and "secret" not in logged
 
 
 def test_env_py_refuses_to_migrate_a_guessed_database(monkeypatch):
@@ -2186,6 +2226,38 @@ def chain_relations(url) -> set[str]:
     """)}
 
 
+def test_deposit_upgrade_rechecks_only_open_rows(chain_only_database):
+    """Exercise a real 018 database, including a deposit with no known block."""
+    from alembic.config import Config
+    from sqlalchemy.exc import DBAPIError
+
+    from alembic import command
+
+    cfg = Config(os.path.join(_root(), "alembic.ini"))
+    cfg.attributes["tippy.database_url"] = chain_only_database
+    command.downgrade(cfg, "018")
+    try:
+        with psycopg.connect(chain_only_database) as conn:
+            conn.execute("INSERT INTO last_block (id, block) VALUES (1, 999)")
+            conn.execute("""
+                INSERT INTO pending_deposits (tx_hash, sender, amount_micro, block, claimed)
+                VALUES ('settled', 'one', 11, 20, 1), ('open', 'two', 22, 330, 0),
+                       ('legacy', 'three', 33, NULL, 0)
+            """)
+        command.upgrade(cfg, "head")
+        assert _query(chain_only_database, "SELECT block FROM last_block") == [(330,)]
+        assert _query(chain_only_database, """
+            SELECT tx_hash, claimed, verified, amount_micro FROM pending_deposits ORDER BY amount_micro
+        """) == [("settled", 1, False, 11), ("open", 0, False, 22), ("legacy", 0, False, 33)]
+        with pytest.raises(DBAPIError, match="Reconcile unverified deposits"):
+            command.downgrade(cfg, "018")
+        assert _query(chain_only_database, "SELECT COUNT(*) FROM pending_deposits WHERE verified") == [(0,)]
+    finally:
+        command.upgrade(cfg, "head")
+        with psycopg.connect(chain_only_database) as conn:
+            conn.execute("TRUNCATE pending_deposits, last_block")
+
+
 def test_the_chain_alone_serves_every_relation_the_runtime_names(chain_only_database):
     """018 exists because this sentence was false, and nothing could see it.
 
@@ -2240,6 +2312,8 @@ def test_the_chain_alone_holds_the_columns_indexes_and_checks_the_code_writes_to
         assert any(t == table for t, _ in columns), f"the chain creates no table {table}"
     for table, column in (("users", "smart_address"), ("users", "smart_deployed"),
                           ("users", "smart_created_at"), ("pending_deposits", "block"),
+                          ("pending_deposits", "verified"), ("pending_deposits", "block_hash"),
+                          ("pending_deposits", "orphaned"), ("pending_deposits", "ambiguous"),
                           ("pending_deposits", "created_at"), ("x402_payments", "pay_to")):
         assert (table, column) in columns, f"the chain creates no {table}.{column}"
     # 015 made the deadline mandatory; the DDL string still allowed a market with none,
@@ -2572,6 +2646,32 @@ def _run_parallel(fns):
     return results, errors
 
 
+def test_concurrent_withdraw_staging_leaves_one_prompt(ledger):
+    """Separate sessions must agree which prompt can still be confirmed."""
+    from threading import Barrier
+
+    sessions = [Ledger(TEST_DB_URL) for _ in range(4)]
+    ready = Barrier(len(sessions), timeout=10)
+
+    def stage(session, amount):
+        ready.wait()
+        return session.stage_withdraw(ALICE, RACE_ADDR, amount, 0)
+
+    try:
+        tokens, errors = _run_parallel([
+            lambda i=i, db=db: stage(db, (i + 1) * 1_000_000) for i, db in enumerate(sessions)
+        ])
+    finally:
+        for db in sessions:
+            db.close()
+    assert not errors and len(tokens) == len(sessions)
+    live = [(i, row) for i, token in tokens.items() if (row := ledger.take_withdraw(ALICE, token))]
+    assert len(live) == 1
+    index, row = live[0]
+    assert row["amount_micro"] == (index + 1) * 1_000_000
+    assert ledger.withdraw_queue() == []
+
+
 def test_concurrent_withdraws_cannot_overdraft(ledger):
     """Twelve bot processes race to withdraw 60 USDC from a 100 USDC balance.
 
@@ -2668,7 +2768,7 @@ def test_concurrent_bets_with_distinct_keys_never_overdraft(ledger):
 def test_concurrent_refund_of_one_withdraw_credits_once(ledger):
     """Two reconciliation paths racing to refund the same withdrawal.
 
-    The status flip (`... NOT IN ('done','refunded') RETURNING id`) is the
+    The guarded update of a pending row with the observed hash is the
     gate: exactly one caller wins the flip and credits; the loser must not
     pay a second time. Without it a crash-sweep overlap doubles the money.
     """
@@ -2676,6 +2776,7 @@ def test_concurrent_refund_of_one_withdraw_credits_once(ledger):
     wd_id, reason = ledger.reserve_withdraw(ALICE, RACE_ADDR, 5_000_000, 50_000)
     assert wd_id is not None and reason == ""
     assert ledger.balance(ALICE) == Decimal("4.950000")
+    assert ledger.claim_withdraw_batch([wd_id]) == [wd_id]
     ledger._conn.rollback()
     conns = [Ledger(TEST_DB_URL) for _ in range(4)]
     try:
@@ -2863,3 +2964,44 @@ def test_the_first_ledger_connection_carries_the_bound_later_ones_do():
         )
     finally:
         conn.close()
+
+def test_withdraw_hash_binding_races_timeout_across_connections(ledger):
+    """The hash binder or the no-hash timeout wins, never both."""
+    fund(ledger, ALICE, 10_000_000)
+    wd_id, _ = ledger.reserve_withdraw(ALICE, RACE_ADDR, 5_000_000, 50_000)
+    assert ledger.claim_withdraw_batch([wd_id]) == [wd_id]
+    tx_hash = "0x" + "a1" * 32
+    peer = Ledger(TEST_DB_URL)
+    try:
+        results, errors = _run_parallel([
+            lambda: ledger.set_withdraw_pending_hash(wd_id, tx_hash),
+            lambda: peer.refund_withdraw(wd_id, ALICE, 5_050_000),
+        ])
+        if results[1]:
+            assert isinstance(errors.get(0), RuntimeError)
+            assert ledger.balance(ALICE) == Decimal("10")
+            assert not ledger.pending_withdraws()
+        else:
+            assert not errors
+            assert ledger.pending_withdraws()[0]["tx_hash"] == tx_hash
+            assert ledger.balance(ALICE) == Decimal("4.95")
+        assert ledger.total_liabilities() == 10_000_000
+    finally:
+        peer.close()
+
+
+def test_withdraw_batch_binding_is_all_or_nothing(ledger):
+    fund(ledger, ALICE, 12_000_000)
+    ids = [ledger.reserve_withdraw(ALICE, RACE_ADDR, 5_000_000, 50_000)[0] for _ in range(2)]
+    assert set(ledger.claim_withdraw_batch(ids)) == set(ids)
+    assert ledger.refund_withdraw(ids[1], ALICE, 5_050_000)
+    tx_hash = "0x" + "a2" * 32
+    with pytest.raises(RuntimeError, match="claim changed"):
+        ledger.set_withdraw_batch_hash(ids, tx_hash)
+    assert ledger.pending_withdraws()[0]["tx_hash"] is None
+    ledger.set_withdraw_pending_hash(ids[0], tx_hash)
+    assert not ledger.refund_withdraw(ids[0], ALICE, 5_050_000)
+    with pytest.raises(RuntimeError, match="claim changed"):
+        ledger.set_withdraw_pending_hash(ids[0], "0x" + "ff" * 32)
+    assert ledger.pending_withdraws()[0]["tx_hash"] == tx_hash
+    assert ledger.total_liabilities() == 12_000_000

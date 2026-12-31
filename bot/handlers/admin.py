@@ -128,13 +128,13 @@ async def _treasury_screen(lang: str) -> str:
     if vault is not None:
         lines.append(i18n.t(lang, "admin_vault", v=f"{vault:,.2f}"))
     lines.append(i18n.t(lang, "admin_owed", v=_usd(owed), pending=_usd(pending)))
-    reserves = vault if vault is not None else hot
+    reserves = vault if common.config.VAULT_ADDRESS else hot
     if reserves is not None:
-        diff = reserves - float(owed) / 10**6
+        diff = (base.balance_micro(reserves) - owed) / 10**common.config.USDC_DECIMALS
         lines.append(
             i18n.t(lang, "admin_solvent_yes", v=f"{diff:,.2f}")
-            if diff >= -0.01
-            else i18n.t(lang, "admin_solvent_no", v=f"{diff:,.2f}")
+            if diff >= 0
+            else i18n.t(lang, "admin_solvent_no", v=f"{diff:,.6f}")
         )
     top = await ledger.top_balances(5)
     if top:

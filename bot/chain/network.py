@@ -5,7 +5,7 @@ fallback) or fails loudly where silence would be dangerous (chain guard).
 
 Caching strategy (in-process, per-process lifetime):
     chain_id       — immutable, cached forever
-    is_contract    — immutable per address, cached forever
+    is_contract    — NEVER cached (a wallet can acquire code)
     block data     — cached 2s (Base block time ~2s)
     gas_price      — cached 2s (changes per block)
     nonce          — NEVER cached (mempool state, must be fresh)
@@ -13,6 +13,7 @@ Caching strategy (in-process, per-process lifetime):
 """
 
 import asyncio
+import logging
 import time
 from functools import lru_cache
 
@@ -20,6 +21,8 @@ from web3 import Web3
 
 from .. import config
 from . import core
+
+log = logging.getLogger('tipbot.chain')
 
 # ---------------------------------------------------------------------------
 # TTL cache helper
@@ -48,31 +51,13 @@ class _TTLCache:
 
 
 # ---------------------------------------------------------------------------
-# Immutable caches (chain never changes, address code never changes)
+# Chain identity cache
 # ---------------------------------------------------------------------------
 
 @lru_cache(maxsize=1)
 def _chain_id_once() -> int:
     """Chain id — fetched once per process lifetime."""
     return core.w3.eth.chain_id
-
-
-_is_contract_cache: dict[str, bool] = {}
-
-
-def _is_contract_immutable(address: str) -> bool:
-    """True when `address` is a smart contract. Cached forever (code is immutable)."""
-    addr = Web3.to_checksum_address(address)
-    cached = _is_contract_cache.get(addr)
-    if cached is not None:
-        return cached
-    try:
-        code = core.w3.eth.get_code(addr)
-        result = bool(code and code != b"")
-    except Exception:
-        result = False
-    _is_contract_cache[addr] = result
-    return result
 
 
 # ---------------------------------------------------------------------------
@@ -186,17 +171,28 @@ async def nonce(address: str) -> int:
 
 
 def is_contract_sync(address: str) -> bool:
-    """True when `address` is a smart contract (False = EOA or empty).
-
-    Cached forever — contract code is immutable on Base.
-    """
-    _sync_provider_caches()
-    return _is_contract_immutable(address)
+    """Read fresh code on the configured chain. An inconclusive probe raises."""
+    return bool(core.get_code(address, expected_chain_id=config.EXPECTED_CHAIN_ID))
 
 
 async def is_contract(address: str) -> bool:
     """Async: contract check off the event loop."""
     return await asyncio.to_thread(is_contract_sync, address)
+
+
+async def withdrawal_address_error(address: str) -> str | None:
+    """Only an explicit empty-code response on the expected chain permits a payout."""
+    if not config.EXPECTED_CHAIN_ID:
+        return "unavailable"
+    try:
+        has_code = await is_contract(address)
+    except (RuntimeError, OSError) as exc:
+        # A provider exception can contain a URL with credentials.
+        log.warning("Withdrawal address probe failed (%s)", type(exc).__name__)
+        return "unavailable"
+    if has_code is False:
+        return None
+    return "contract" if has_code is True else "unavailable"
 
 
 # ---------------------------------------------------------------------------
@@ -265,7 +261,6 @@ def _sync_provider_caches() -> None:
     if core.sync_caches_with_provider():
         _block_cache.clear()
         _gas_price_cache.clear()
-        _is_contract_cache.clear()
         _chain_id_once.cache_clear()
 
 
@@ -273,5 +268,4 @@ def clear_network_caches() -> None:
     """Drop all in-process caches (tests / diagnostics)."""
     _block_cache.clear()
     _gas_price_cache.clear()
-    _is_contract_cache.clear()
     _chain_id_once.cache_clear()

@@ -20,7 +20,9 @@ class TestRPCChaos:
                 raise exc
             return list(logs)
 
-        return types.SimpleNamespace(eth=types.SimpleNamespace(get_logs=get_logs))
+        from bot import config
+
+        return types.SimpleNamespace(eth=types.SimpleNamespace(get_logs=get_logs, block_number=100, chain_id=config.EXPECTED_CHAIN_ID))
 
     def test_scan_deposits_fails_over_to_the_next_provider(self, monkeypatch):
         """A dead primary must not drop deposits: the scan has to walk the

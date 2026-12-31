@@ -1045,11 +1045,6 @@ def _row_classes(body: str) -> list[str]:
     return found
 
 
-def _subject_classes(selector: str) -> set[str]:
-    parts = [p for p in selector.split() if p]
-    return set(re.findall(r"\.([a-zA-Z][\w-]*)", parts[-1])) if parts else set()
-
-
 def test_money_direction_is_painted_once_in_a_history_row():
     """The direction of a movement is one fact, and a history row said it three
     times: the sign, the colour of the amount, and a green or red disc behind the

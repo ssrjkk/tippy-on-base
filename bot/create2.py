@@ -220,23 +220,36 @@ def _sweep_proxy_sync(tg_id: int) -> str | None:
     return _build_and_send(build)
 
 
-def ensure_proxy_deployed(tg_id: int) -> str | None:
-    """Create (idempotently) the deposit proxy for a tg_id on-chain.
-
-    Returns the proxy address, or None if CREATE2 is disabled. Only triggers
-    a transaction when the proxy has no runtime code yet — the CREATE2 address
-    is deterministic, so a second call is just a free ``get_code``.
-    """
+def verified_proxy(tg_id: int) -> str | None:
+    """Confirm the expected EIP-1167 runtime and chain before showing an address."""
     if not is_create2_enabled():
         return None
     from bot.chain import core
 
     addr = _compute_address(tg_id)
-    if core.get_code(addr) not in (b"", b"\x00"):
-        return addr  # already deployed
-
-    _deploy_proxy_sync(tg_id)
+    runtime = core.get_code(addr, expected_chain_id=config.EXPECTED_CHAIN_ID)
+    if not runtime:
+        return None
+    expected = bytes.fromhex("363d3d373d3d3d363d73" + FORWARDER_ADDRESS[2:] + "5af43d82803e903d91602b57fd5bf3")
+    if runtime != expected:
+        raise RuntimeError("Unexpected proxy runtime at the deposit address")
     return addr
+
+
+def ensure_proxy_deployed(tg_id: int) -> str | None:
+    """Return only a verified proxy. A broadcast hash is not a deployment."""
+    if not is_create2_enabled():
+        return None
+    from bot.chain import core
+
+    existing = verified_proxy(tg_id)
+    if existing:
+        return existing
+    tx = _deploy_proxy_sync(tg_id)
+    receipt = core.w3.eth.wait_for_transaction_receipt(tx, timeout=60)
+    if receipt.get("status") != 1:
+        return None
+    return verified_proxy(tg_id)
 
 
 async def deploy_proxy(tg_id: int) -> str | None:

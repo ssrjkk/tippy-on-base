@@ -279,6 +279,52 @@ def test_x402_tip_eip3009_end_to_end(ledger, monkeypatch, client, evm):
     assert float(ledger.balance(4242)) == 1.5
 
 
+@pytest.mark.parametrize("fault", ["rpc_disconnect", "missing_transfer"])
+def test_settled_tip_recovers_after_inconclusive_receipt(ledger, monkeypatch, client, evm, fault):
+    """The transfer lands on the EVM, but the first receipt cannot establish it."""
+    import asyncio
+
+    from bot import config
+    from web.x402 import reconcile_stale_x402
+
+    ledger.ensure_user(4242, None)
+    url = "/api/x402/tip?recipient=4242&amount=1.5"
+    pay_to = client.post(url).json()["accepts"][0]["payTo"]
+    nonce = "17" * 32
+    auth = _auth(evm["payer"], pay_to, 1_500_000, "0x" + nonce)
+    sig = _sign(auth, evm["payer_key"], evm["chain_id"], config.USDC_ADDRESS, name="MiniUSDC")
+    payment = {"X-PAYMENT": _x_payment(auth, sig, "/api/x402/tip")}
+    eth = evm["w3"].eth
+    wait = eth.wait_for_transaction_receipt
+
+    def interrupted(tx_hash, **kwargs):
+        receipt = wait(tx_hash, **kwargs)
+        if fault == "rpc_disconnect":
+            raise ConnectionError("lost receipt after broadcast")
+        # Keep AuthorizationUsed and omit the subsequent USDC Transfer.
+        return {**receipt, "logs": receipt["logs"][:1]}
+
+    with monkeypatch.context() as first:
+        first.setattr(eth, "wait_for_transaction_receipt", interrupted)
+        response = client.post(url, headers=payment)
+    assert response.status_code == 402 and "uncertain" in response.json()["error"]
+    assert evm["usdc"].functions.balanceOf(pay_to).call() == 1_500_000
+    assert ledger.x402_paid("auth:" + nonce)
+    assert ledger.balance(4242) == 0
+    assert client.post(url, headers=payment).status_code == 409
+    assert asyncio.run(reconcile_stale_x402(0)) == 0
+    assert ledger.x402_paid("auth:" + nonce)
+
+    # Force reconciliation to cross RPC range boundaries and re-read the receipt.
+    monkeypatch.setattr(config, "DEPOSIT_SCAN_CHUNK_BLOCKS", 2)
+    evm["w3"].provider.ethereum_tester.mine_blocks(config.DEPOSIT_CONFIRM_BLOCKS + 2)
+    assert asyncio.run(reconcile_stale_x402(0)) == 1
+    assert asyncio.run(reconcile_stale_x402(0)) == 0
+    assert not ledger.x402_paid("auth:" + nonce)
+    assert ledger.balance(4242) == 1.5
+    assert ledger.x402_unswept_credit_total() == 1_500_000
+
+
 def test_x402_tip_eip3009_overpay_capped_at_quote(ledger, monkeypatch, client, evm):
     """A hand-rolled client may authorize MORE than the invoice: the on-chain
     settlement moves the full signed amount, but the CREDIT is capped at the

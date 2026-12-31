@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Database restore script for Tippy on Base
-# Usage: ./scripts/restore_db.sh <backup_file>
-# Requires: psql, DATABASE_URL or .env with DATABASE_URL
+# Usage: bash scripts/restore_db.sh [--compose database] <backup_file>
+# Requires a native client and DATABASE_URL, or the running Compose db service.
 
 set -euo pipefail
 
@@ -11,17 +11,22 @@ PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 # shellcheck source=./pg_env.sh
 source "$SCRIPT_DIR/pg_env.sh"
 
-# Use .env only as a fallback; an explicit restore/backup target wins.
-if [ -z "${DATABASE_URL:-}" ] && [ -f "$PROJECT_ROOT/.env" ]; then
-    set -a
-    source "$PROJECT_ROOT/.env"
-    set +a
+compose_db=""
+if [[ "${1:-}" == --compose ]]; then
+    compose_db="${2:-}"
+    if [[ ! "$compose_db" =~ ^[A-Za-z_][A-Za-z_0-9]{0,62}$ ]]; then
+        echo "ERROR: --compose requires a database name" >&2
+        exit 1
+    fi
+    shift 2
+else
+    pg_default DATABASE_URL
 fi
 
 BACKUP_FILE="${1:-}"
 
-if [ -z "$BACKUP_FILE" ]; then
-    echo "Usage: $0 <backup_file>"
+if [ "$#" -ne 1 ] || [ -z "$BACKUP_FILE" ]; then
+    echo "Usage: $0 [--compose database] <backup_file>"
     echo ""
     echo "Available backups:"
     ls -lh "$PROJECT_ROOT/backups"/tipbot_*.sql.gz 2>/dev/null || echo "  No backups found"
@@ -34,7 +39,7 @@ if [ ! -f "$BACKUP_FILE" ]; then
 fi
 
 # Validate DATABASE_URL
-if [ -z "${DATABASE_URL:-}" ]; then
+if [[ -z "$compose_db" && -z "${DATABASE_URL:-}" ]]; then
     echo "ERROR: DATABASE_URL not set"
     exit 1
 fi
@@ -51,9 +56,18 @@ fi
 # psql is nowhere on PATH on a Windows host with a service install of PostgreSQL,
 # which the backup script knew and this one did not: the recovery command died on
 # "command not found" only when an operator actually needed it.
-if ! pg_path_probe psql; then
-    echo "ERROR: psql is not on PATH and no PostgreSQL install was found" >&2
-    exit 1
+if [[ -n "$compose_db" ]]; then
+    client=(docker compose --project-directory "$PROJECT_ROOT" exec -T db psql -U tippy)
+    target="$compose_db"
+    "${client[@]}" --version >/dev/null
+    echo "Compose database: $target"
+else
+    if ! pg_path_probe psql; then
+        echo "ERROR: psql is not on PATH and no PostgreSQL install was found" >&2
+        exit 1
+    fi
+    client=(psql)
+    target="$DATABASE_URL"
 fi
 
 echo "WARNING: This will overwrite the current database!"
@@ -62,15 +76,17 @@ read -p "Continue? (yes/no): " CONFIRM
 
 if [ "$CONFIRM" != "yes" ]; then
     echo "Aborted"
-    exit 0
+    exit 1
 fi
 
 echo "Restoring database from $BACKUP_FILE..."
 
-# Decompress and restore
-gunzip -c "$BACKUP_FILE" | psql "$DATABASE_URL" \
+# Explicit stdin file for single-transaction mode. Some clients stop parsing
+# options as soon as they see the positional database name.
+gunzip -c "$BACKUP_FILE" | "${client[@]}" -X \
     --single-transaction \
-    --variable=ON_ERROR_STOP=1
+    --variable=ON_ERROR_STOP=1 \
+    --file=- "$target"
 
 echo "Restore completed successfully"
-echo "Run 'alembic upgrade head' if schema changed"
+echo "Verify the restored database and its migration revision before resuming writes."

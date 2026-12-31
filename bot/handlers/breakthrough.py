@@ -1,6 +1,6 @@
 """Handlers for gasless wallets, recurring payments and creator revenue shares."""
 
-import time
+import uuid
 from decimal import Decimal, InvalidOperation
 
 from aiogram import types
@@ -38,7 +38,7 @@ async def cmd_subscribe(message: types.Message) -> None:
     lang = await _lang(message.from_user.id)
     parts = message.text.strip().split()
 
-    if len(parts) < 4:
+    if len(parts) != 4 or not common.AMOUNT_RE.fullmatch(parts[2]):
         await message.answer(i18n.t(lang, 'subscribe_format'))
         return
 
@@ -78,13 +78,17 @@ async def cmd_subscribe(message: types.Message) -> None:
 
         from_tg_id = message.from_user.id
 
+        if to_tg_id == from_tg_id:
+            await message.answer(i18n.t(lang, 'tip_self'))
+            return
+
         # Throttle: recurring payments are financial operations, rate-limit like withdrawals.
         wait = await common._throttle(from_tg_id, 'subscribe')
         if wait:
             await message.answer(wait)
             return
 
-        payment_id = f"sub_{from_tg_id}_{to_tg_id}_{int(time.time())}"
+        payment_id = f"sub_{from_tg_id}_{to_tg_id}_{uuid.uuid4().hex}"
         await common.recurring.create(
             payment_id=payment_id,
             from_tg_id=from_tg_id,
@@ -159,19 +163,24 @@ async def cmd_cancel_sub(message: types.Message) -> None:
 async def cmd_create_token(message: types.Message) -> None:
     """Create creator token: /createtoken <name> <symbol> <supply> <price>"""
     lang = await _lang(message.from_user.id)
-    parts = message.text.strip().split()
-
-    if len(parts) < 5:
+    # Read the fixed fields from the right so the advertised "My Token" works.
+    parts = message.text.strip().rsplit(maxsplit=3)
+    if len(parts) != 4 or not common.AMOUNT_RE.fullmatch(parts[3]):
         await message.answer(i18n.t(lang, 'create_token_format'))
         return
 
     try:
-        name = parts[1]
-        symbol = parts[2].upper()
-        supply = int(parts[3])
-        # Use Decimal for money precision — float loses fractions on values like 0.1
-        price = Decimal(parts[4])
-        if price <= 0:
+        _, name = parts[0].split(maxsplit=1)
+        if name.startswith('"') and name.endswith('"'):
+            name = name[1:-1].strip()
+        if not name:
+            raise ValueError("empty token name")
+        symbol = parts[1].upper()
+        supply = int(parts[2])
+        if supply >= 2**63:
+            raise ValueError("supply exceeds BIGINT")
+        price = Decimal(parts[3])
+        if supply <= 0 or price <= 0:
             await message.answer(i18n.t(lang, 'amount_positive'))
             return
         price_micro = common._to_micro(price)
@@ -253,10 +262,6 @@ async def cmd_claim_dividends(message: types.Message) -> None:
     if amount_micro == 0:
         await message.answer(i18n.t(lang, 'no_dividends'))
         return
-
-    # `kind` is the accounting primitive (sign, label and counterparty all come
-    # from it), so prose here would render a payout as money leaving the user.
-    await common.ledger.credit(uid, amount_micro, "dividend", note=f"token {token_id}")
 
     await message.answer(i18n.t(
         lang, 'dividends_claimed',

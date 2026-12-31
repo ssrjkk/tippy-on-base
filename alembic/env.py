@@ -8,7 +8,9 @@ hand-maintained DDL string exist beside it.
 """
 
 import os
+import sys
 from logging.config import fileConfig
+from urllib.parse import urlsplit
 
 from sqlalchemy import engine_from_config, pool
 
@@ -43,15 +45,12 @@ if not db_url:
 # `alembic upgrade head` works everywhere (Docker and bare-metal alike).
 if db_url.startswith("postgresql://"):
     db_url = "postgresql+psycopg://" + db_url.split("://", 1)[1]
-config.set_main_option("sqlalchemy.url", db_url)
+# ConfigParser interpolates percent signs, even inside URL-encoded passwords.
+config.set_main_option("sqlalchemy.url", db_url.replace("%", "%%"))
 
-# Operator visibility: log WHICH database is being migrated (credentials
-# masked). Migrating the wrong host silently is far worse than a loud marker.
-import re as _re
-import sys as _sys
-
-_safe_url = _re.sub(r"://([^:@/]+):[^@/]+@", r"://\1:***@", db_url)
-print(f"[alembic] migrating {_safe_url}", file=_sys.stderr)
+# Never log credentials or query parameters (which may contain secrets).
+_target = urlsplit(db_url)
+print(f"[alembic] migrating host={_target.hostname!r} port={_target.port} db={_target.path!r}", file=sys.stderr)
 
 # Alembic serializes concurrent `upgrade head` runs with a session-level
 # advisory lock. When a second process/thread starts migrations at the same

@@ -5,13 +5,32 @@
 Telegram-бот, Mini App и веб-панель для экономики сообщества в USDC на Base:
 чаевые, донаты, прогнозные рынки, платный контент и кошельки пользователей.
 
-**Сайт:** https://tippy-egi.pages.dev/  
+**Сайт:** https://tippy-on-base.pages.dev/
+
+[Демо (EN)](https://tippy-on-base.pages.dev/review/) — симуляция без реальных денег.
 **Бот:** https://t.me/tippy_on_base_bot  
 **Исходники:** https://github.com/ssrjkk/tippy-on-base
 
 > **Кастодиальность:** встроенные кошельки и Smart Accounts управляются оператором.
 > Не храните у бота средства, которые не готовы доверить оператору. Перед запуском
 > прочитайте [документацию по безопасности](docs/SECURITY.md).
+
+## Локальное демо
+
+Для просмотра интерфейса достаточно Git и Python 3.12. Аккаунт, ключи,
+база данных и пополнение кошелька не нужны.
+
+```bash
+git clone https://github.com/ssrjkk/tippy-on-base.git
+cd tippy-on-base
+python -m http.server 8000 --bind 127.0.0.1 --directory web/static
+```
+
+1. Откройте [панель](http://127.0.0.1:8000/?demo=1) и посмотрите примеры рынков.
+2. В [Mini App](http://127.0.0.1:8000/app.html?demo=1) проверьте баланс и историю операций.
+
+Оставьте `?demo=1` в обоих адресах. Все данные вымышлены. Войти в аккаунт
+или перевести деньги в демо нельзя. Для остановки нажмите Ctrl+C.
 
 ## Возможности
 
@@ -28,24 +47,38 @@ Telegram-бот, Mini App и веб-панель для экономики со�
 
 ## Установка и запуск
 
-```bash
-git clone https://github.com/ssrjkk/tippy-on-base.git
-cd tippy-on-base
-python -m pip install -r requirements.txt -r requirements-dev.txt
-cp .env.example .env
-python deploy/run.py
-```
-
-Заполните `BOT_TOKEN`, ключи кошельков и параметры базы. Отдельные процессы:
+Для серверной части склонируйте проект, как показано выше. В корне проекта
+активируйте виртуальное окружение Python 3.12. Подготовьте отдельную базу
+PostgreSQL 16, которой владеет роль приложения. Миграции пройдут при запуске.
 
 ```bash
-python -m bot.main
-python -m uvicorn web.server:app
+python -m pip install -r requirements.txt
+test -e .env || cp .env.example .env
 ```
+
+В `DATABASE_URL` укажите адрес своей базы. Имя `db` из примера работает внутри
+Compose. Для локального запуска задайте `WEB_HOST=127.0.0.1` и
+`METRICS_ALLOW_LOOPBACK=1`. Заполните `BOT_TOKEN`, `BOT_USERNAME`, `BASE_RPC_URL`
+и `HOT_WALLET_KEY` отдельного кошелька. Сгенерируйте независимые случайные значения
+для `WALLET_ENC_KEY` и `SECRET_KEY` по инструкции в `.env.example`.
+Оставьте `WEBHOOK_URL` пустым для polling. Для открытия Mini App из Telegram нужен
+публичный HTTPS-адрес в `MINI_APP_URL`. Шаблон настроен на основную сеть Base.
+
+Проверьте настройки командой `python scripts/validate_env.py` и выберите один режим.
+
+```bash
+python -m deploy.run               # бот и панель
+python -m bot.main                 # только бот при пустом WEBHOOK_URL
+python -m deploy.run --web-only    # панель и API с полной конфигурацией
+```
+
+При локальном запуске панели проверьте [состояние](http://127.0.0.1:8000/api/health).
+Значения `status` и `db` должны быть равны `ok`.
 
 ## Проверки
 
 ```bash
+python -m pip install -r requirements-dev.txt
 python -m ruff check bot web tests deploy agent scripts alembic
 python -m pytest -q -m "not production"
 ```

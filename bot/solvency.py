@@ -49,6 +49,8 @@ async def _check_solvency(bot) -> None:
             reserves = await base.vault_balance()
         else:
             reserves = await base.hot_balance()
+        if reserves is not None:
+            reserves_micro = base.balance_micro(reserves)
     except Exception:
         reserves = None
 
@@ -69,26 +71,7 @@ async def _check_solvency(bot) -> None:
         )
         return
 
-    # x402 incoming: billed tips are a liability the moment they land in user
-    # balances, but the USDC backing them sits in the per-payment derived
-    # address (until the sweep consolidates it into the receive pool, and the
-    # next sweep into the hot wallet). Neither address is the hot wallet/vault,
-    # so without this addend the canary under-states reserves by the whole
-    # in-flight x402 float whenever a sweep is delayed or the gas-drip daily
-    # budget is exhausted. The two lines don't overlap on-chain: an invoice is
-    # 'unswept' only while its funds are still in the derived address, and is
-    # marked swept (so its parked amount drops out of the DB line) right after
-    # the transfer has confirmed into the pool.
-    try:
-        reserves_micro = round(reserves * _MICRO) + await ledger.x402_unswept_credit_total()
-    except Exception as e:
-        log.warning("solvency: x402 unswept read failed: %s", e)
-        reserves_micro = round(reserves * _MICRO)
-    try:
-        reserves_micro += round(await base.receive_pool_balance() * _MICRO)
-    except Exception as e:
-        log.warning("solvency: x402 pool read failed: %s", e)
-
+    # Sweep bookkeeping alone cannot establish spendable treasury reserves.
     delta = reserves_micro - owed
     solvent = reserves_micro >= owed
 
@@ -104,7 +87,7 @@ async def _check_solvency(bot) -> None:
             f"🚨 <b>INSOLVENCY DETECTED</b>\n"
             f"Reserves: ${reserves_micro / _MICRO:.2f}\n"
             f"Liabilities: ${owed / _MICRO:.2f}\n"
-            f"Deficit: ${abs(delta) / _MICRO:.2f}\n"
+            f"Deficit: ${abs(delta) / _MICRO:.6f}\n"
             f"Time: {time.strftime('%Y-%m-%d %H:%M:%S')}"
         )
         await _report(bot, "insolvent", msg)

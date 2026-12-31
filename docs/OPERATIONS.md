@@ -67,16 +67,67 @@ Set up alerts for:
 
 ### Synthetic check from CI
 
-`.github/workflows/prod-health-check.yml` runs `tests/test_production_health.py`
-against `https://tippy-egi.pages.dev` on every push to `main` and every 6 hours.
-It loads the landing page in headless Chromium and reads CSP, JS MIME types and
-cookie flags, then probes `/api/health` directly.
+The `Prod Health Check & Validation` workflow runs only on manual dispatch.
+Push and scheduled triggers are disabled in `.github/workflows/prod-health-check.yml`.
+The default `expect_down=true` skips all live requests and records the skip in
+the run summary. A successful skipped run gives no evidence of availability.
 
-A dead origin is a failing run, not a warning: when the Pages function answers
-with the 503 maintenance card, all four tests fail and the workflow turns red.
-The only way to keep a run green while the site is down is to dispatch it by
-hand with `expect_down=true` — the run then says so in its summary, so the
-suppression has an author.
+Set `expect_down=false` to probe `https://tippy-egi.pages.dev`. The workflow
+requires HTTP 200 from `/` and `/api/health`, rejects demo responses and checks
+that health returns JSON with both `status` and `db` equal to `ok`. It then runs
+`tests/test_production_health.py` and `tests/test_production_design.py`.
+The separate [public preview](https://tippy-on-base.pages.dev/) serves static
+sample data and cannot establish backend health.
+
+## x402 payment reconciliation during the 020 upgrade
+
+Stop older workers before migration. Revision 020 records each sweep against
+the payment hashes that were visible to its worker. An invoice that received
+several payments under an older release goes back into the queue for one
+balance check. Verify the key and the destination before resuming the worker.
+A delayed sweep may trigger a treasury shortfall warning. Check the invoice
+addresses and the receive pool on chain, then reconcile the treasury before
+resuming withdrawals. Do not add an unswept credit to user balances again.
+
+## Deposit reconciliation during the 019 upgrade
+
+1. Pause deposits and withdrawals, stop the old bot and web workers, and
+   verify a backup before upgrading. Old workers do not check the new flags.
+2. Run `alembic upgrade head` with the intended database URL. Revision 019
+   retains balances and the journal. It holds old open deposits and rewinds
+   the scanner to revisit the earliest known open block.
+3. Start the new scanner with the same network, token and receiving address.
+   Check scan lag and compare open liabilities with reserves before resuming
+   payments. Use this read-only query for a count and amount in micro-USDC.
+
+```sql
+SELECT CASE
+         WHEN orphaned THEN 'replaced block'
+         WHEN ambiguous THEN 'multiple senders'
+         WHEN block IS NULL OR block <= 0 THEN 'missing block'
+         WHEN verified THEN 'verified, awaiting claim'
+         ELSE 'awaiting confirmed observation'
+       END AS state,
+       COUNT(*) AS transfers, SUM(amount_micro) AS micro_usdc, MIN(block) AS oldest_block
+FROM pending_deposits WHERE claimed = 0
+GROUP BY 1 ORDER BY 1;
+```
+
+A missing transfer stays in liabilities until the scanner confirms that
+its recorded block was replaced. A missing transfer, a change in the total or
+a switch between single and multiple senders for the same block hash stops
+the scan. The original liability stays on hold. Compare the receipt on another RPC
+for the configured network, then retry with a consistent provider. A later
+observation of the transaction can restore it at the new block.
+
+For a missing block or multiple senders, reconcile the receipt, each Transfer
+index, the linked wallets, x402 records and deposit journal before deciding
+how to settle. Do not mark a row verified by hand, pay the first sender the
+combined amount, or issue a second payment against the same hash. Keep the
+amount reserved until reconciliation. A downgrade to 018 is blocked while
+unverified open records exist. If a previously credited transfer disappears
+in a deep reorganization, pause payouts and reconcile the reserve deficit
+before resuming. The scanner cannot unwind a spent balance.
 
 ## Backup
 
@@ -85,8 +136,8 @@ are not interchangeable — the retention differs, so say which one cron runs:
 
 | Script | Retention | Also does |
 |---|---|---|
-| `./scripts/backup_db.sh [dir]` | last **7** archives | nothing else; the plain manual backup |
-| `./scripts/backup_and_monitor.sh [dir]` | last **14** archives, max **30** days | `ALERT_WEBHOOK` on any failure, `rsync` to `BACKUP_REMOTE`, prints how many `users` rows the dump carries |
+| `bash ./scripts/backup_db.sh [dir]` | last **7** archives | nothing else; the plain manual backup |
+| `bash ./scripts/backup_and_monitor.sh [--compose] [dir]` | last **14** archives, max **30** days | Reports dump and verification failures to `ALERT_WEBHOOK`, syncs to `BACKUP_REMOTE` and counts `users` rows |
 
 Both pass `--clean --if-exists --no-owner --no-privileges --schema=public` and
 both verify the archive by **payload, not size** through `scripts/pg_env.sh`:
@@ -103,57 +154,88 @@ at the moment it was needed).
 
 ### Manual Backup
 
+Choose an execution mode. The default Compose stack has no exposed database port.
+From the directory containing `docker-compose.yml`, use the database container's
+own PostgreSQL client. The compressed file is written on the host.
+
 ```bash
-./scripts/backup_db.sh [backup_dir]      # default: ./backups
+bash ./scripts/backup_and_monitor.sh --compose ./backups
 ```
+
+A native PostgreSQL installation can use either backup script. Set
+`DATABASE_URL` to an address reachable by the native client.
+
+```bash
+bash ./scripts/backup_db.sh ./backups
+```
+
+Native mode reads missing settings from the project's `.env` with Python 3
+and the application's `python-dotenv` dependency. Explicit environment settings
+win, including empty values that disable alerts and remote sync. Compose mode
+reads the optional `ALERT_WEBHOOK` and `BACKUP_REMOTE` only from the calling
+environment. Use a dedicated remote directory because rsync uses `--delete`.
 
 ### Automated Backup (cron)
 
-`backup_and_monitor.sh` is the one meant for cron — it alerts, and it keeps
-twice as many copies as the manual script:
+This job runs every six hours. Omit `--compose` for native PostgreSQL.
+Run the job under the same Compose project name as the running stack.
 
 ```bash
-# Every 6 hours, with the retention and alerting above
-0 */6 * * * /path/to/scripts/backup_and_monitor.sh /path/to/backups >> /var/log/tippy-backup.log 2>&1
+0 */6 * * * bash /path/to/scripts/backup_and_monitor.sh --compose /path/to/backups >> /var/log/tippy-backup.log 2>&1
 ```
 
 ### Restore
 
-```bash
-./scripts/restore_db.sh <backup_file>
-```
-
-The archive is validated **before** the operator is asked anything: a file with
-no dump inside is refused with `holds no PostgreSQL dump: nothing would be
-restored`, so the confirmation prompt is never spent on an archive that cannot
-work. `psql` is probed next, then the restore runs
-`--single-transaction --variable=ON_ERROR_STOP=1` — a statement that fails rolls
-the whole restore back instead of leaving half a database.
-
-**WARNING**: Restore overwrites the current database. Confirm before proceeding.
-
-After restore:
-```bash
-alembic upgrade head  # Apply any pending migrations
-```
+**Restore overwrites data.** Stop writers first. Verify the chosen archive in
+a separate database before accepting the prompt on the real destination.
+Only restore trusted archives. The script checks for a valid gzip and a dump
+header before asking for confirmation. It invokes `psql` with
+`--single-transaction --variable=ON_ERROR_STOP=1` so a SQL error rolls back
+the restore.
 
 ### Backup Verification
 
-Test restore regularly:
+Set `BACKUP_FILE` to a specific archive. This Compose drill creates a new
+database and stops if that name already exists. Confirm only the drill target.
+
 ```bash
-# Create test database
-createdb tipbot_test_restore
-
-# Restore the newest backup (both scripts write tipbot_YYYYMMDD_HHMMSS.sql.gz)
-DATABASE_URL=postgresql://user:pass@localhost:5432/tipbot_test_restore \
-  ./scripts/restore_db.sh "$(ls -t backups/tipbot_*.sql.gz | head -1)"
-
-# Verify
-psql $DATABASE_URL -c "SELECT count(*) FROM users;"
+(
+  set -euo pipefail
+  : "${BACKUP_FILE:?Select a trusted dump first}"
+  drill="tippy_verify_$(date +%Y%m%d_%H%M%S)"
+  docker compose exec -T db createdb -U tippy "$drill"
+  bash ./scripts/restore_db.sh --compose "$drill" "$BACKUP_FILE"
+  docker compose exec -T db psql -X -U tippy -v ON_ERROR_STOP=1 \
+    -c "SELECT current_database(), version_num FROM alembic_version" \
+    -c "SELECT count(*) FROM users" "$drill"
+)
 ```
 
-The row count is the only proof that matters: an archive can pass every
-structural check and still be a dump of an empty schema.
+For a native instance, set `PGHOST`, `PGPORT`, `PGUSER` and authentication
+for an isolated drill server. This subshell pins every step to the same target
+and leaves the caller's original connection unchanged.
+
+```bash
+(
+  set -euo pipefail
+  : "${BACKUP_FILE:?Select a trusted dump first}"
+  : "${PGHOST:?Choose the drill host}" "${PGPORT:?Set its port}" "${PGUSER:?Set its role}"
+  drill="tippy_verify_$(date +%Y%m%d_%H%M%S)"
+  createdb "$drill"
+  export DATABASE_URL="postgresql:///$drill"
+  bash ./scripts/restore_db.sh "$BACKUP_FILE"
+  psql -X -v ON_ERROR_STOP=1 \
+    -c "SELECT current_database(), version_num FROM alembic_version" \
+    -c "SELECT count(*) FROM users" "$DATABASE_URL"
+)
+```
+
+Compare the printed database name, revision, user count and ledger totals with
+the backup record. Remove the disposable database after review. For an actual
+recovery, use `bash ./scripts/restore_db.sh --compose tippy "$BACKUP_FILE"` or
+a native shell with the intended `DATABASE_URL` explicitly exported. Apply
+pending migrations on that destination and reconcile outstanding transfers
+before restarting writers.
 
 ## Audit Logs
 
@@ -184,13 +266,6 @@ Table: `audit_logs`
 ### Query Examples
 
 ```sql
--- Last 10 withdrawals
-SELECT created_at, user_id, metadata->>'amount_usdc' as amount
-FROM audit_logs
-WHERE action = 'withdraw'
-ORDER BY created_at DESC
-LIMIT 10;
-
 -- Failed actions in last hour
 SELECT * FROM audit_logs
 WHERE success = false
@@ -202,6 +277,41 @@ FROM audit_logs
 WHERE user_id = 123456789
 GROUP BY action;
 ```
+
+### Withdrawal reconciliation
+
+Use `tx_log` to follow payouts. An audit entry records an action and a hash
+identifies a signed transaction. Neither proves that the recipient was paid.
+
+```sql
+-- Last 10 withdrawal requests, including terminal outcomes
+SELECT id, created_at, tg_id, amount, status, tx_hash
+FROM tx_log
+WHERE kind = 'withdraw'
+ORDER BY id DESC LIMIT 10;
+
+-- All outstanding payouts, including legacy rows awaiting reconciliation
+SELECT id, created_at, counterparty, amount, status, tx_hash
+FROM tx_log
+WHERE kind = 'withdraw'
+  AND (status IS NULL OR status IN ('queued', 'pending'))
+ORDER BY id;
+```
+
+Amounts are in millionths of a USDC. Keep account and address data private.
+
+- `queued` means the amount and fee have been debited and the payout awaits a worker.
+- `pending` without a hash means a worker has claimed the row. The watcher refunds
+  an unsent request after `WITHDRAW_STUCK_TIMEOUT_SECONDS`.
+- `pending` with a hash requires a receipt. If it is missing after the timeout,
+  check the configured network and RPC availability, then investigate the hash.
+  Keep the request pending and avoid manual refunds or duplicate payouts.
+- For a direct payment, verify the token contract, sender, recipient and amount
+  in the USDC `Transfer` event. For a vault batch, match each row to its
+  `Distributed` or `DistributeSkipped` event from the configured vault.
+  A successful batch receipt can include skipped payments.
+- A verified payout becomes `done`. A reverted transaction or skipped payment
+  becomes `refunded`, restoring both principal and the original fee.
 
 ## Incident Response
 
@@ -241,8 +351,8 @@ the RPC is down — that line is what tells a blind canary apart from a dead one
 ### Database Failure
 
 1. Check Postgres status: `systemctl status postgresql`
-2. Check connection: `psql $DATABASE_URL -c "SELECT 1;"`
-3. If down, restore from backup: `./scripts/restore_db.sh "$(ls -t backups/tipbot_*.sql.gz | head -1)"`
+2. Check connection: `psql -X -c "SELECT 1;" "$DATABASE_URL"` or `docker compose exec -T db psql -X -U tippy -d tippy -c "SELECT 1;"`
+3. Restore connectivity first. For confirmed data loss, stop writers and follow the [restore procedure](#restore).
 4. Apply migrations: `alembic upgrade head`
 
 ## Security

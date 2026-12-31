@@ -44,7 +44,7 @@ def _fake_w3(monkeypatch, block=1000, get_logs=None, tx_count=5, base_fee=1_000_
         chain_id=8453,
         get_logs=get_logs or (lambda q: []),
         get_transaction_count=lambda a, p: tx_count,
-        get_block=lambda x: {"baseFeePerGas": base_fee},
+        get_block=lambda x: {"baseFeePerGas": base_fee, "number": x, "hash": b"\x01" * 32},
         send_raw_transaction=lambda raw: b"\x01" * 32,
     )
     fake = types.SimpleNamespace(eth=eth, to_wei=_to_wei)
@@ -130,7 +130,8 @@ def test_scan_deposits_returns_clean_events(monkeypatch):
             ]
 
         def get_logs(self, q):
-            return self.logs
+            return [dict(e, blockNumber=5, blockHash=b"x" * 32, logIndex=i, address=base.USDC)
+                    for i, e in enumerate(self.logs)]
 
     eth = FakeEth()
     fake_w3 = types.SimpleNamespace(eth=eth, to_wei=lambda v, u: v)
@@ -138,7 +139,7 @@ def test_scan_deposits_returns_clean_events(monkeypatch):
 
     class FakeEvent:
         def process_log(self, log):
-            return {"args": {"from": log["sender"], "value": log["value"]}}
+            return {"args": {"from": log["sender"], "to": base.HOT_WALLET, "value": log["value"]}}
 
     class FakeEvents:
         def Transfer(self):
@@ -150,11 +151,11 @@ def test_scan_deposits_returns_clean_events(monkeypatch):
     assert len(deps) == 2  # mint skipped
     assert deps[0]["tx_hash"] == "0x" + "aa" * 32
     assert deps[0]["amount_micro"] == 123456
-    assert deps[0]["block"] == 0  # fake logs carry no blockNumber
+    assert deps[0]["block"] == 5
     assert deps[1]["sender"] == "0x2222"  # mint (EDGE_1) skipped
 
 
-def test_scan_deposits_skips_unparsable_logs(monkeypatch):
+def test_scan_deposits_retries_unparsable_logs(monkeypatch):
     class FakeEth:
         def get_logs(self, q):
             return [{"transactionHash": HexBytes(b"\xdd" * 32)}]  # no args -> process fails
@@ -167,7 +168,8 @@ def test_scan_deposits_skips_unparsable_logs(monkeypatch):
             raise ValueError("bad log")
 
     monkeypatch.setattr(base, "usdc", types.SimpleNamespace(events=types.SimpleNamespace(Transfer=lambda: BoomEvent())))
-    assert base._scan_deposits(1, 10) == []
+    with pytest.raises(RuntimeError, match="bad log"):
+        base._scan_deposits(1, 10)
 
 
 def test_scan_deposits_real_abi_decode(monkeypatch):
@@ -199,21 +201,31 @@ def test_scan_deposits_real_abi_decode(monkeypatch):
     monkeypatch.setattr(
         base, "w3", types.SimpleNamespace(eth=FakeEth(), to_wei=lambda v, u: v)
     )
-    deps = base._scan_deposits(1, 10)
+    deps = base._scan_deposits(490, 500)
     assert deps == [
         {
             "tx_hash": "0x" + "ab" * 32,
             "sender": Web3.to_checksum_address(from_),
             "amount_micro": value,
-            "block": 500,
+            "block": 500, "block_hash": "0x" + "00" * 32, "ambiguous": False,
         }
     ]
+
+
+
+_LOG_METADATA = {"block_hash": "0x" + "01" * 32, "ambiguous": False}
+
+
+class _DepositScanStub:
+    def missing_deposits(self, start, end, observed):
+        return []
+
 
 def test_poll_deposits_first_run(monkeypatch):
     fake_w3 = _fake_w3(monkeypatch, block=1000)
     seen = {}
 
-    class FakeLedger:
+    class FakeLedger(_DepositScanStub):
         def last_block(self):
             return 0
 
@@ -223,7 +235,7 @@ def test_poll_deposits_first_run(monkeypatch):
         def x402_paid(self, tx):
             return False
 
-        def record_pending(self, tx, sender, amount, block=None):
+        def record_pending(self, tx, sender, amount, block, *, cutoff, block_hash, ambiguous):
             seen["pending"] = (tx, sender, amount)
 
         def tg_id_of_address(self, addr):
@@ -239,9 +251,9 @@ def test_poll_deposits_first_run(monkeypatch):
 
     scanned = []
 
-    def fake_scan(f, t):
+    def fake_scan(f, t, *, min_head):
         scanned.append((f, t))
-        return [{"tx_hash": "0x" + "ee" * 32, "sender": "0xabc", "amount_micro": 42}]
+        return [{"tx_hash": "0x" + "ee" * 32, "sender": "0xabc", "amount_micro": 42, "block": f, **_LOG_METADATA}]
 
     monkeypatch.setattr(base, "_scan_deposits", fake_scan)
     asyncio.run(base.poll_deposits())
@@ -259,7 +271,7 @@ def test_poll_deposits_chunked_sweep_checkpoints_each_chunk(monkeypatch):
     monkeypatch.setattr(base.config, "DEPOSIT_SCAN_CHUNK_BLOCKS", 1500)
     monkeypatch.setattr(base.config, "DEPOSIT_SCAN_MAX_CHUNKS_PER_SWEEP", 40)
 
-    class FakeLedger:
+    class FakeLedger(_DepositScanStub):
         def __init__(self):
             self.checkpoints = []
 
@@ -272,7 +284,7 @@ def test_poll_deposits_chunked_sweep_checkpoints_each_chunk(monkeypatch):
         def x402_paid(self, tx):
             return False
 
-        def record_pending(self, tx, sender, amount, block=None):
+        def record_pending(self, tx, sender, amount, block, *, cutoff, block_hash, ambiguous):
             pass
 
         def tg_id_of_address(self, addr):
@@ -289,17 +301,38 @@ def test_poll_deposits_chunked_sweep_checkpoints_each_chunk(monkeypatch):
 
     scanned = []
 
-    def fake_scan(f, t):
+    def fake_scan(f, t, *, min_head):
         scanned.append((f, t))
-        return [{"tx_hash": "0x" + format(len(scanned), "064x"), "sender": "0xabc", "amount_micro": 1}]
+        return [{"tx_hash": "0x" + format(len(scanned), "064x"), "sender": "0xabc", "amount_micro": 1, "block": f, **_LOG_METADATA}]
+
+    # A fallback on another chain could answer with no logs. Accepting that
+    # answer would checkpoint the whole gap and permanently miss deposits.
+    def unavailable(_query):
+        raise ConnectionError("primary log service unavailable")
+
+    fake_w3.eth.get_logs = unavailable
+    fallback = types.SimpleNamespace(eth=types.SimpleNamespace(
+        chain_id=84532, get_logs=lambda _: pytest.fail("queried wrong-chain logs"),
+    ))
+    monkeypatch.setattr(base.config, "EXPECTED_CHAIN_ID", fake_w3.eth.chain_id)
+    monkeypatch.setattr(base, "_RPC_FALLBACKS", ["https://fallback.invalid"])
+    monkeypatch.setattr(base, "_make_w3", lambda url: fallback)
+    with pytest.raises(RuntimeError, match="EXPECTED_CHAIN_ID"):
+        asyncio.run(base.poll_deposits())
+    assert fl.checkpoints == []
+    fallback.eth.chain_id = fake_w3.eth.chain_id
+    fallback.eth.block_number = fake_w3.eth.block_number - 1
+    with pytest.raises(RuntimeError, match="behind the scan head"):
+        asyncio.run(base.poll_deposits())
+    assert fl.checkpoints == []
 
     monkeypatch.setattr(base, "_scan_deposits", fake_scan)
     asyncio.run(base.poll_deposits())
 
-    # Gap 6001..10000 = 4000 blocks -> chunks [6001..7500],[7501..9000],[9001..10000].
-    assert scanned == [(6001, 7500), (7501, 9000), (9001, 10000)]
+    # Recheck the last ten blocks of the previous scan.
+    assert scanned == [(5991, 7490), (7491, 8990), (8991, 10000)]
     # Checkpoint advanced after every chunk, ending exactly at chain head.
-    assert fl.checkpoints == [7500, 9000, 10000]
+    assert fl.checkpoints == [7490, 8990, 10000]
 
 
 def test_poll_deposits_chunk_cap_limits_single_sweep(monkeypatch):
@@ -308,7 +341,7 @@ def test_poll_deposits_chunk_cap_limits_single_sweep(monkeypatch):
     monkeypatch.setattr(base.config, "DEPOSIT_SCAN_CHUNK_BLOCKS", 1500)
     monkeypatch.setattr(base.config, "DEPOSIT_SCAN_MAX_CHUNKS_PER_SWEEP", 2)
 
-    class FakeLedger:
+    class FakeLedger(_DepositScanStub):
         def __init__(self):
             self.last = 0
 
@@ -321,7 +354,7 @@ def test_poll_deposits_chunk_cap_limits_single_sweep(monkeypatch):
         def x402_paid(self, tx):
             return False
 
-        def record_pending(self, tx, sender, amount, block=None):
+        def record_pending(self, tx, sender, amount, block, *, cutoff, block_hash, ambiguous):
             pass
 
         def tg_id_of_address(self, addr):
@@ -338,7 +371,7 @@ def test_poll_deposits_chunk_cap_limits_single_sweep(monkeypatch):
 
     scanned = []
 
-    def fake_scan(f, t):
+    def fake_scan(f, t, *, min_head):
         scanned.append((f, t))
         return []
 
@@ -353,7 +386,7 @@ def test_poll_deposits_skips_x402_paid_tx(monkeypatch):
     _fake_w3(monkeypatch, block=1000)
     seen = {}
 
-    class FakeLedger:
+    class FakeLedger(_DepositScanStub):
         def last_block(self):
             return 0
 
@@ -363,7 +396,7 @@ def test_poll_deposits_skips_x402_paid_tx(monkeypatch):
         def x402_paid(self, tx):
             return tx == "0x" + "ee" * 32  # this tx was already an x402 tip
 
-        def record_pending(self, tx, sender, amount, block=None):
+        def record_pending(self, tx, sender, amount, block, *, cutoff, block_hash, ambiguous):
             seen["pending"] = (tx, sender, amount)
 
         def tg_id_of_address(self, addr):
@@ -379,9 +412,9 @@ def test_poll_deposits_skips_x402_paid_tx(monkeypatch):
     monkeypatch.setattr(
         base,
         "_scan_deposits",
-        lambda f, t: [
-            {"tx_hash": "0x" + "ee" * 32, "sender": "0xabc", "amount_micro": 42},
-            {"tx_hash": "0x" + "ff" * 32, "sender": "0xdef", "amount_micro": 7},
+        lambda f, t, *, min_head: [
+            {"tx_hash": "0x" + "ee" * 32, "sender": "0xabc", "amount_micro": 42, "block": f, **_LOG_METADATA},
+            {"tx_hash": "0x" + "ff" * 32, "sender": "0xdef", "amount_micro": 7, "block": f, **_LOG_METADATA},
         ],
     )
     asyncio.run(base.poll_deposits())
@@ -391,17 +424,29 @@ def test_poll_deposits_skips_x402_paid_tx(monkeypatch):
 def test_poll_deposits_no_new_blocks(monkeypatch):
     fake_w3 = _fake_w3(monkeypatch, block=1000)
 
-    class FakeLedger:
+    class FakeLedger(_DepositScanStub):
         def last_block(self):
             return 1000
 
+        def pending_matured(self, cutoff):
+            return []
+
     monkeypatch.setattr(base, "ledger", FakeLedger())
 
-    def fake_scan(f, t):
+    def fake_scan(f, t, *, min_head):
         raise AssertionError("must not scan")
 
     monkeypatch.setattr(base, "_scan_deposits", fake_scan)
-    asyncio.run(base.poll_deposits())  # current == last -> early return
+    monkeypatch.setattr(base.config, "EXPECTED_CHAIN_ID", fake_w3.eth.chain_id)
+    asyncio.run(base.poll_deposits())  # No new logs, still retries pending credits.
+    assert asyncio.run(base.deposit_cutoff()) == 1000 - base.config.DEPOSIT_CONFIRM_BLOCKS
+
+    # A mismatched primary must fail before reading even the block height.
+    fake_w3.eth.chain_id = 84532
+    del fake_w3.eth.block_number
+    with pytest.raises(RuntimeError, match="EXPECTED_CHAIN_ID"):
+        asyncio.run(base.poll_deposits())
+    assert asyncio.run(base.deposit_cutoff()) is None
 
 
 def test_poll_deposits_rescans_recent_blocks_for_reorg(monkeypatch):
@@ -409,14 +454,14 @@ def test_poll_deposits_rescans_recent_blocks_for_reorg(monkeypatch):
     scanned = []
     seen = {}
 
-    class FakeLedger:
+    class FakeLedger(_DepositScanStub):
         def last_block(self):
             return 495  # only 5 new blocks -> re-scan overlaps the confirm window
 
         def set_last_block(self, b):
             seen["last"] = b
 
-        def record_pending(self, tx, sender, amount, block=None):
+        def record_pending(self, tx, sender, amount, block, *, cutoff, block_hash, ambiguous):
             pass
 
         def tg_id_of_address(self, addr):
@@ -432,11 +477,11 @@ def test_poll_deposits_rescans_recent_blocks_for_reorg(monkeypatch):
     monkeypatch.setattr(
         base,
         "_scan_deposits",
-        lambda f, t: (scanned.append((f, t)), [])[1],
+        lambda f, t, *, min_head: (scanned.append((f, t)), [])[1],
     )
     asyncio.run(base.poll_deposits())
-    # start clamps back into the confirm window (block 490), re-scanning 490-500.
-    assert scanned == [(490, 500)]
+    # Blocks 486 through 490 were tentative on the previous pass.
+    assert scanned == [(486, 500)]
     assert seen["last"] == 500
 
 
@@ -445,7 +490,7 @@ def test_poll_deposits_auto_claims_linked(monkeypatch):
     calls = []
     seen = {}
 
-    class FakeLedger:
+    class FakeLedger(_DepositScanStub):
         def last_block(self):
             return 300
 
@@ -455,7 +500,7 @@ def test_poll_deposits_auto_claims_linked(monkeypatch):
         def x402_paid(self, tx):
             return False
 
-        def record_pending(self, tx, sender, amount, block=None):
+        def record_pending(self, tx, sender, amount, block, *, cutoff, block_hash, ambiguous):
             pass
 
         def tg_id_of_address(self, addr):
@@ -476,7 +521,7 @@ def test_poll_deposits_auto_claims_linked(monkeypatch):
     monkeypatch.setattr(
         base,
         "_scan_deposits",
-        lambda f, t: [{"tx_hash": "0x1", "sender": "0xowner", "amount_micro": 5}],
+        lambda f, t, *, min_head: [{"tx_hash": "0x1", "sender": "0xowner", "amount_micro": 5, "block": f, **_LOG_METADATA}],
     )
     credited = asyncio.run(base.poll_deposits())
     assert calls == [(777, "0xowner")]
@@ -495,7 +540,7 @@ def test_poll_deposits_defers_credit_until_confirmations(monkeypatch):
     calls = []
     seen = {}
 
-    class FakeLedger:
+    class FakeLedger(_DepositScanStub):
         def last_block(self):
             return 498  # scan window overlaps the newest 10 blocks
 
@@ -505,7 +550,7 @@ def test_poll_deposits_defers_credit_until_confirmations(monkeypatch):
         def x402_paid(self, tx):
             return False
 
-        def record_pending(self, tx, sender, amount, block=None):
+        def record_pending(self, tx, sender, amount, block, *, cutoff, block_hash, ambiguous):
             seen["pending"] = (tx, sender, amount, block)
 
         def tg_id_of_address(self, addr):
@@ -526,7 +571,7 @@ def test_poll_deposits_defers_credit_until_confirmations(monkeypatch):
     monkeypatch.setattr(
         base,
         "_scan_deposits",
-        lambda f, t: [{"tx_hash": "0x1", "sender": "0xowner", "amount_micro": 5, "block": 495}],
+        lambda f, t, *, min_head: [{"tx_hash": "0x1", "sender": "0xowner", "amount_micro": 5, "block": 495, **_LOG_METADATA}],
     )
     credited = asyncio.run(base.poll_deposits())
     # Recorded (all 10 confirm blocks re-scanned / gap walked), but 495 > 490 cutoff:
@@ -543,7 +588,7 @@ def test_poll_deposits_credits_mature_deposit(monkeypatch):
     calls = []
     seen = {}
 
-    class FakeLedger:
+    class FakeLedger(_DepositScanStub):
         def last_block(self):
             return 488  # 488 == 500 - 10 - 2: covers block 489+ -> mature at 490
 
@@ -553,7 +598,7 @@ def test_poll_deposits_credits_mature_deposit(monkeypatch):
         def x402_paid(self, tx):
             return False
 
-        def record_pending(self, tx, sender, amount, block=None):
+        def record_pending(self, tx, sender, amount, block, *, cutoff, block_hash, ambiguous):
             seen["pending"] = (tx, sender, amount, block)
 
         def tg_id_of_address(self, addr):
@@ -574,7 +619,7 @@ def test_poll_deposits_credits_mature_deposit(monkeypatch):
     monkeypatch.setattr(
         base,
         "_scan_deposits",
-        lambda f, t: [{"tx_hash": "0x1", "sender": "0xowner", "amount_micro": 5, "block": 490}],
+        lambda f, t, *, min_head: [{"tx_hash": "0x1", "sender": "0xowner", "amount_micro": 5, "block": 490, **_LOG_METADATA}],
     )
     credited = asyncio.run(base.poll_deposits())
     # block 490 <= cutoff 490 -> mature, so claim with the cutoff as maturity gate.
@@ -583,7 +628,8 @@ def test_poll_deposits_credits_mature_deposit(monkeypatch):
 
 
 def test_send_usdc_builds_and_sends(monkeypatch):
-    _fake_w3(monkeypatch, tx_count=7, base_fee=1_000_000_000)
+    fake = _fake_w3(monkeypatch, tx_count=7, base_fee=1_000_000_000)
+    monkeypatch.setattr(base.config, "BASE_BUILDER_CODE", "")
     captured = {}
 
     class FakeTransfer:
@@ -611,6 +657,22 @@ def test_send_usdc_builds_and_sends(monkeypatch):
     assert transfer.kwargs["from"] == base.HOT_WALLET
     assert transfer.kwargs["maxPriorityFeePerGas"] == 10_000_000  # 0.01 gwei
     assert transfer.kwargs["maxFeePerGas"] == 2_000_000_000 + 10_000_000  # base*2 + tip
+
+    # Exercise the real signing path with the optional Base attribution enabled.
+    calls = []
+    monkeypatch.setattr(base.config, "BASE_BUILDER_CODE", "bc_test")
+    fake.eth.estimate_gas = lambda call: calls.append(call) or 61000
+    asyncio.run(base.send_usdc("0x" + "33" * 20, 123456))
+    suffix = bytes.fromhex("62635f74657374070080218021802180218021802180218021")
+    assert len(calls) == 1 and calls[0]["data"] == b"x" + suffix
+    assert "gas" not in calls[0]
+    tx = {"data": "0x1234", "chainId": 84532, "gas": 60000}
+    base._attribute_withdrawal(tx)
+    assert tx["data"] == bytes.fromhex("1234") + suffix
+    assert tx["gas"] == 61000
+    tx = {"data": "0x1234", "chainId": 1}
+    base._attribute_withdrawal(tx)
+    assert tx == {"data": "0x1234", "chainId": 1}
 
 
 def test_send_usdc_persists_hash_before_broadcast_on_uncertainty(monkeypatch, tmp_path):
@@ -729,6 +791,31 @@ def test_send_vault_batch_persists_hash_before_broadcast(monkeypatch, tmp_path):
     assert row2["tx_hash"] is not None and row2["tx_hash"].startswith("0x")
 
 
+def test_vault_flush_does_not_exceed_contract_batch_size(monkeypatch):
+    """A large backlog should not force a direct fallback or refund."""
+    import re
+    from pathlib import Path
+
+    contract = (Path(__file__).resolve().parents[1] / "contracts/TipBotVault.sol").read_text(encoding="utf-8")
+    limit = int(re.search(r"MAX_BATCH_SIZE = (\d+);", contract).group(1))
+    queue = [{"id": n, "amount": 1_000_000, "created_at": 0} for n in range(1, limit + 2)]
+    batches = []
+
+    def claim(ids):
+        assert ids == [row["id"] for row in queue[:len(ids)]]
+        del queue[:len(ids)]
+        batches.append(ids)
+        return ids
+
+    monkeypatch.setattr(base.config, "VAULT_ADDRESS", "0x" + "55" * 20)
+    monkeypatch.setattr(base.ledger, "withdraw_queue", lambda: list(queue))
+    monkeypatch.setattr(base.ledger, "claim_withdraw_batch", claim)
+    monkeypatch.setattr(base, "_send_vault_batch_sync", lambda rows: "0x" + "12" * 32)
+    assert base._flush_withdraw_batch_sync()["flushed"] == limit
+    assert base._flush_withdraw_batch_sync()["flushed"] == 1
+    assert batches == [list(range(1, limit + 1)), [limit + 1]]
+
+
 # ---------- pending-withdraw watcher ----------
 
 def _reset_db(ledger) -> None:
@@ -819,6 +906,24 @@ def _reserve_withdraw(ledger_obj, tg_id, amount_micro=5_000_000, tx_hash=None,
     return wd_id
 
 
+class _PayoutEth:
+    """The primary provider attests to the transaction at the receipt index."""
+    chain_id = base.config.EXPECTED_CHAIN_ID
+    block_number = 400 + base.config.DEPOSIT_CONFIRM_BLOCKS
+
+    def __init__(self, tx_hash):
+        self.tx_hash = tx_hash
+
+    def get_block(self, height):
+        return {"number": height, "hash": b"h" * 32, "transactions": [HexBytes(self.tx_hash)]}
+
+    def get_transaction_receipt(self, tx):
+        return {
+            "status": 0, "transactionHash": tx, "from": base.HOT_WALLET, "to": base.USDC,
+            "blockNumber": 400, "blockHash": b"h" * 32, "transactionIndex": 0, "logs": [],
+        }
+
+
 def test_refund_restores_the_recorded_fee_not_todays_rate(monkeypatch, tmp_path):
     """The pending sweep must give back exactly what was taken.
 
@@ -829,11 +934,8 @@ def test_refund_restores_the_recorded_fee_not_todays_rate(monkeypatch, tmp_path)
     fresh = _pending_ledger(monkeypatch)
     wd_id = _reserve_withdraw(fresh, 777, tx_hash="0x" + "ae" * 32)
 
-    class FakeEth:
-        def get_transaction_receipt(self, tx):
-            return {"status": 0}  # reverted → refund
-
-    monkeypatch.setattr(base, "w3", types.SimpleNamespace(eth=FakeEth()))
+    eth = _PayoutEth("0x" + "ae" * 32)
+    monkeypatch.setattr(base, "w3", types.SimpleNamespace(eth=eth))
     monkeypatch.setattr(base.config, "WITHDRAW_FEE_PCT", Decimal("0.05"))
     asyncio.run(base.check_pending_withdraws())
     assert fresh.balance(777) == Decimal("5.050000")  # 5.00 + the 0.05 actually debited
@@ -846,11 +948,8 @@ def test_check_pending_withdraws_refunds_reverted(monkeypatch, tmp_path):
     fresh = _pending_ledger(monkeypatch)
     _reserve_withdraw(fresh, 777, tx_hash="0x" + "aa" * 32)
 
-    class FakeEth:
-        def get_transaction_receipt(self, tx):
-            return {"status": 0}  # reverted
-
-    monkeypatch.setattr(base, "w3", types.SimpleNamespace(eth=FakeEth()))
+    eth = _PayoutEth("0x" + "aa" * 32)
+    monkeypatch.setattr(base, "w3", types.SimpleNamespace(eth=eth))
     asyncio.run(base.check_pending_withdraws())
     assert fresh.balance(777) == Decimal("5.050000")  # fully refunded
     row = fresh._conn.execute(
@@ -863,11 +962,26 @@ def test_check_pending_withdraws_marks_confirmed(monkeypatch, tmp_path):
     fresh = _pending_ledger(monkeypatch)
     _reserve_withdraw(fresh, 777, tx_hash="0x" + "ab" * 32)
 
-    class FakeEth:
+    class FakeEth(_PayoutEth):
         def get_transaction_receipt(self, tx):
-            return {"status": 1}  # mined ok
+            return {
+                **super().get_transaction_receipt(tx),
+                "status": 1,
+                "logs": [{
+                    "address": base.USDC, "transactionHash": tx, "transactionIndex": 0, "logIndex": 0,
+                    "blockNumber": 400, "blockHash": b"h" * 32,
+                    "topics": [base._transfer_topic, HexBytes(base.HOT_WALLET).rjust(32, b"\0"),
+                               HexBytes("0x" + "aa" * 20).rjust(32, b"\0")],
+                    "data": (5_000_000).to_bytes(32, "big"),
+                }],
+            }
 
-    monkeypatch.setattr(base, "w3", types.SimpleNamespace(eth=FakeEth()))
+    eth = FakeEth("0x" + "ab" * 32)
+    monkeypatch.setattr(base, "w3", types.SimpleNamespace(eth=eth))
+    eth.block_number -= 1
+    asyncio.run(base.check_pending_withdraws())
+    assert fresh.pending_withdraws()  # success is tentative before confirmation depth
+    eth.block_number += 1
     asyncio.run(base.check_pending_withdraws())
     assert fresh.balance(777) == Decimal("0")  # stays debited
     row = fresh._conn.execute(
@@ -876,23 +990,48 @@ def test_check_pending_withdraws_marks_confirmed(monkeypatch, tmp_path):
     assert row["status"] == "done"
 
 
-def test_check_pending_withdraws_stuck_gets_refunded(monkeypatch, tmp_path):
+def test_check_pending_withdraws_missing_hash_on_rpc_stays_pending(monkeypatch):
+    """A signed payout may become visible after the timeout. Only a receipt can settle it."""
     fresh = _pending_ledger(monkeypatch)
-    _reserve_withdraw(fresh, 777, tx_hash="0x" + "cd" * 32, age=3600)
-
-    class FakeEth:
-        def get_transaction_receipt(self, tx):
-            return None  # still not mined
-
-        def get_transaction(self, tx):
-            return None  # dropped from the mempool entirely
-
-    monkeypatch.setattr(base, "w3", types.SimpleNamespace(eth=FakeEth()))
+    tx_hash = "0x" + "cd" * 32
+    _reserve_withdraw(fresh, 777, tx_hash=tx_hash, age=3600)
+    eth = _PayoutEth(tx_hash)
+    reverted = eth.get_transaction_receipt(tx_hash)
+    eth.get_transaction_receipt = lambda tx: None
+    monkeypatch.setattr(base, "w3", types.SimpleNamespace(eth=eth))
+    warnings = []
+    monkeypatch.setattr(base.log, "warning", lambda fmt, *args: warnings.append(fmt % args))
     asyncio.run(base.check_pending_withdraws())
-    assert fresh.balance(777) == Decimal("5.050000")
-    assert fresh._conn.execute(
-        "SELECT status FROM tx_log WHERE kind = 'withdraw'"
-    ).fetchone()["status"] == "refunded"
+    assert any(tx_hash in msg for msg in warnings)
+    assert fresh.balance(777) == Decimal("0")
+    assert fresh.pending_withdraws()[0]["tx_hash"] == tx_hash
+    for response in (
+        {"status": 0, "transactionHash": tx_hash},
+        {**reverted, "transactionHash": "0x" + "ef" * 32},
+        {**reverted, "blockHash": b"j" * 32},
+        {**reverted, "transactionIndex": 1},
+        {**reverted, "logs": [{}]},
+        {**reverted, "from": base.USDC},
+    ):
+        eth.get_transaction_receipt = lambda tx, response=response: response
+        asyncio.run(base.check_pending_withdraws())
+        assert fresh.pending_withdraws() and fresh.balance(777) == 0
+    eth.get_transaction_receipt = lambda tx: reverted
+    eth.chain_id += 1
+    asyncio.run(base.check_pending_withdraws())
+    assert fresh.pending_withdraws()
+    eth.chain_id -= 1
+    eth.block_number -= 1
+    asyncio.run(base.check_pending_withdraws())
+    assert fresh.pending_withdraws()
+    eth.block_number += 1
+    with monkeypatch.context() as patch:
+        patch.setattr(eth, "get_block", lambda n: {"number": n, "hash": b"h" * 32, "transactions": [b"z" * 32]})
+        asyncio.run(base.check_pending_withdraws())
+        assert fresh.pending_withdraws()
+    asyncio.run(base.check_pending_withdraws())
+    asyncio.run(base.check_pending_withdraws())
+    assert fresh.balance(777) == Decimal("5.05")
 
 
 def test_check_pending_withdraws_mempool_tx_not_refunded(monkeypatch, tmp_path):
@@ -1022,11 +1161,8 @@ def test_refund_without_any_fee_record_returns_the_principal_only(monkeypatch, t
     fresh._conn.execute("UPDATE users SET balance = 0 WHERE tg_id = 778")
     fresh._conn.commit()
 
-    class FakeEth:
-        def get_transaction_receipt(self, tx):
-            return {"status": 0}
-
-    monkeypatch.setattr(base, "w3", types.SimpleNamespace(eth=FakeEth()))
+    eth = _PayoutEth("0x" + "af" * 32)
+    monkeypatch.setattr(base, "w3", types.SimpleNamespace(eth=eth))
     monkeypatch.setattr(base.config, "WITHDRAW_FEE_PCT", Decimal("0.05"))
     asyncio.run(base.check_pending_withdraws())
     assert fresh.balance(778) == Decimal("5.000000")  # principal only, never a guessed fee

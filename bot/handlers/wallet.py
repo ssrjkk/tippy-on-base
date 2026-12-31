@@ -10,6 +10,7 @@ from aiogram.types import BufferedInputFile, InlineKeyboardButton, InlineKeyboar
 from eth_utils import is_address, to_checksum_address
 
 from .. import i18n
+from ..chain.network import withdrawal_address_error
 from ..ledger import blocked_destination
 from . import _common as common
 
@@ -49,28 +50,43 @@ async def _balance_text(tg_id: int) -> str:
     bal_str = f'{bal:.6f}'.rstrip('0').rstrip('.')
     return i18n.t(lang, 'menu_balance', bal=bal_str) + f'{link_line}{bets_line}{fees_line}'
 
-async def _deposit_text(tg_id: int) -> str:
+async def _deposit_details(tg_id: int, *, deploy: bool = False) -> tuple[str, str | None]:
+    """Resolve one address for both the message and its QR code."""
+    import asyncio
+
+    from bot import create2
+
     lang = await common.user_lang(tg_id)
-    linked = await common.ledger.linked_address(tg_id)
+    if create2.is_create2_enabled():
+        try:
+            if deploy:
+                addr = await create2.deploy_proxy(tg_id)
+                if addr:
+                    await common.ledger.set_create2_proxy(tg_id, addr)
+            else:
+                registered = await common.ledger.create2_proxy_of(tg_id)
+                addr = await asyncio.to_thread(create2.verified_proxy, tg_id) if registered else None
+                if addr and registered.lower() != addr.lower():
+                    addr = None
+        except Exception:
+            log.warning("CREATE2 deposit address unavailable", exc_info=True)
+            addr = None
+        if not addr:
+            return i18n.t(lang, 'dep_not_ready'), None
+        mid = i18n.t(lang, 'dep_personal_note').lstrip()
+    else:
+        addr = str(common.base.hot_wallet())
+        linked = await common.ledger.linked_address(tg_id)
+        mid = i18n.t(lang, 'dep_linked', addr=common._esc(linked)) if linked else i18n.t(lang, 'dep_claim')
     head = i18n.t(lang, 'dep_head')
     public = i18n.t(lang, 'dep_public')
     disc = i18n.t(lang, 'dep_disclaimer')
+    return f'{head}\n\n<code>{addr}</code>\n\n{mid}\n{public}\n\n{disc}', addr
 
-    # Show CREATE2 address if enabled, else shared hot wallet
-    from bot.create2 import get_deposit_address, is_create2_enabled
-    c2_addr = get_deposit_address(tg_id)
-    if is_create2_enabled() and c2_addr:
-        addr = c2_addr
-        source_note = i18n.t(lang, 'dep_personal_note')
-    else:
-        addr = common.base.hot_wallet()
-        source_note = ""
 
-    if linked:
-        mid = i18n.t(lang, 'dep_linked', addr=common._esc(linked))
-    else:
-        mid = i18n.t(lang, 'dep_claim')
-    return f'{head}\n\n<code>{addr}</code>\n\n{mid}{source_note}\n{public}\n\n{disc}'
+async def _deposit_text(tg_id: int) -> str:
+    return (await _deposit_details(tg_id))[0]
+
 
 async def _donate_text(bot, tg_id: int) -> str:
     uname = await common._get_bot_username(bot)
@@ -87,20 +103,11 @@ async def cmd_deposit(message: types.Message) -> None:
     if not await common.require_private(message):
         return
     await common.ledger.ensure_user(message.from_user.id, message.from_user.username)
-    # With CREATE2 enabled, materialise the user's proxy and register it so the
-    # deposit scanner credits them when the proxy forwards funds to the hot
-    # wallet. Deterministic address; idempotent deploy (no-op if already live).
-    from bot.create2 import deploy_proxy, get_deposit_address, is_create2_enabled
-    if is_create2_enabled():
-        c2_addr = get_deposit_address(message.from_user.id)
-        if c2_addr:
-            await deploy_proxy(message.from_user.id)
-            await common.ledger.set_create2_proxy(message.from_user.id, c2_addr)
-    text = await _deposit_text(message.from_user.id)
+    text, show_addr = await _deposit_details(message.from_user.id, deploy=True)
+    if not show_addr:
+        await message.answer(text)
+        return
     lang = await common.user_lang(message.from_user.id)
-    show_addr = str(common.base.hot_wallet())
-    if is_create2_enabled() and get_deposit_address(message.from_user.id):
-        show_addr = get_deposit_address(message.from_user.id)
     qr = await common._qr_bytes(show_addr)
     scan = common.config.BASESCAN_URL
     if qr:
@@ -119,6 +126,12 @@ async def cmd_claim(message: types.Message) -> None:
         return
     lang = await common.user_lang(message.from_user.id)
     parts = message.text.strip().split()
+    # aiogram stops on the first match. Both /claim forms share this entry point.
+    if len(parts) == 2 and parts[1].startswith("ct_"):
+        from .breakthrough import cmd_claim_dividends
+
+        await cmd_claim_dividends(message)
+        return
     if len(parts) != 2 or not common.TX_HASH_RE.match(parts[1]):
         await message.answer(i18n.t(lang, 'claim_format_tx'))
         return
@@ -388,8 +401,11 @@ async def _ensure_wallet(tg_id: int) -> dict:
     await common.ledger.save_wallet(tg_id, address, common.wallets.encrypt(key), common.wallets.encrypt(seed))
     return await common.ledger.get_wallet(tg_id)
 
-# First-party destinations the ledger refuses outright (see blocked_destination).
+# The ledger blocks known destinations. Other addresses require a fresh RPC check.
 _WD_BLOCK_KEY = {
+    "usdc": "withdraw_contract",
+    "contract": "withdraw_contract",
+    "unavailable": "withdraw_check_unavailable",
     "zero": "withdraw_block_zero",
     "hot_wallet": "withdraw_block_hot",
     "vault": "withdraw_block_vault",
@@ -415,7 +431,7 @@ async def cmd_withdraw(message: types.Message) -> None:
     # the money, so the RPC answer would only ever confirm the refusal below.
     blocked = blocked_destination(to_address)
     if blocked:
-        await message.answer(i18n.t(lang, _WD_BLOCK_KEY[blocked]))
+        await message.answer(i18n.t(lang, _WD_BLOCK_KEY.get(blocked, 'withdraw_block_changed')))
         return
     amount = Decimal(parts[2])
     if amount <= 0:
@@ -431,12 +447,9 @@ async def cmd_withdraw(message: types.Message) -> None:
     if wait:
         await message.answer(wait)
         return
-    # Block withdrawals to smart contracts: USDC sent to a contract (e.g. the
-    # USDC token address, a router, a multisig without a handler) is burned —
-    # the funds become unrecoverable.
-    from ..chain.network import is_contract
-    if await is_contract(to_address):
-        await message.answer(i18n.t(lang, 'withdraw_contract'))
+    error = await withdrawal_address_error(to_address)
+    if error:
+        await message.answer(i18n.t(lang, _WD_BLOCK_KEY[error]))
         return
     amount_micro = common._to_micro(amount)
     fee_micro = common.base.withdraw_fee(amount_micro)
@@ -485,6 +498,13 @@ async def cb_withdraw_confirm(cb: types.CallbackQuery) -> None:
     if verdict != 'y':
         await cb.answer(i18n.t(lang, 'withdraw_cancelled'))
         await _edit_withdraw_prompt(cb, i18n.t(lang, 'withdraw_cancelled'))
+        return
+    # The address may have acquired code since the summary was shown.
+    error = await withdrawal_address_error(staged['to_address'])
+    if error:
+        text = i18n.t(lang, _WD_BLOCK_KEY[error])
+        await cb.answer(text, show_alert=True)
+        await _edit_withdraw_prompt(cb, text)
         return
     amount_micro = int(staged['amount_micro'])
     fee_micro = int(staged['fee_micro'])

@@ -24,18 +24,18 @@ def _csv_text(value: str | None) -> str:
 def blocked_destination(to_address: str) -> str | None:
     """Why this payout address is refused, or None if it is a real destination.
 
-    Every address below is money the user can never spend again: zero burns it,
-    the hot wallet is the bot's own wallet (a self-send is a plain loss), and
-    the vault / x402 pool only ever drain back into the hot wallet.
-
-    Both the /withdraw handler and reserve_withdraw call this, so the reason a
-    user is shown can never drift from the reason the ledger refuses.
+    Reject burns, transfers to the USDC contract and deposits into the
+    bot's own addresses even when the chain is unavailable. Apply the
+    same rules at staging and when reserving the payout to cover changes
+    between the two steps.
     """
     from ..base import hot_wallet
 
     dest = (to_address or "").strip().lower()
     if not dest or dest == "0x" + "0" * 40:
         return "zero"
+    if dest == config.USDC_ADDRESS.strip().lower():
+        return "usdc"
     hot = hot_wallet()
     if hot and dest == str(hot).lower():
         return "hot_wallet"
@@ -150,23 +150,25 @@ class LedgerWithdrawMixin:
     ) -> str:
         """Park a pending withdrawal until the user confirms it; return the token.
 
-        A mistyped address is unrecoverable on-chain, so the debit waits for an
-        explicit second step. Staging replaces any earlier pending request: one
-        user has at most one live confirmation, so an old prompt cannot be
-        confirmed after a newer one superseded it.
+        The bot and Mini App must replace the same user's prompt serially,
+        even when no prior row exists to lock. Negative user IDs keep these
+        transaction locks separate from the positive scheduler lock keys.
         """
         token = secrets.token_hex(8)
         with self._lock:
-            self._conn.execute(
-                "DELETE FROM withdraw_confirmations WHERE tg_id = %s", (tg_id,)
-            )
-            self._conn.execute(
-                "INSERT INTO withdraw_confirmations "
-                "(token, tg_id, to_address, amount_micro, fee_micro, created_at) "
-                "VALUES (%s, %s, %s, %s, %s, %s)",
-                (token, tg_id, to_address, amount_micro, fee_micro, int(time.time())),
-            )
-            self._conn.commit()
+            try:
+                self._conn.execute("SELECT pg_advisory_xact_lock(%s::bigint)", (-tg_id,))
+                self._conn.execute("DELETE FROM withdraw_confirmations WHERE tg_id = %s", (tg_id,))
+                self._conn.execute(
+                    "INSERT INTO withdraw_confirmations "
+                    "(token, tg_id, to_address, amount_micro, fee_micro, created_at) "
+                    "VALUES (%s, %s, %s, %s, %s, %s)",
+                    (token, tg_id, to_address, amount_micro, fee_micro, int(time.time())),
+                )
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
         return token
 
     def take_withdraw(self, tg_id: int, token: str) -> dict | None:
@@ -189,8 +191,6 @@ class LedgerWithdrawMixin:
         return row
 
 
-
-
     def record_withdraw_fee(
         self, tg_id: int, to_address: str, fee_micro: int, tx_hash: str
     ) -> None:
@@ -207,19 +207,19 @@ class LedgerWithdrawMixin:
 
     def total_liabilities(self) -> int:
         """Sum of all internal liabilities the hot wallet must be able to cover,
-        in micro-units. Six categories:
+        in micro-units. Seven categories:
 
           1. user balances (users.balance)
           2. AMM market escrows of open markets (markets.escrow_micro)
           3. parimutuel bet pools of open bets (sum of bet_positions)
           4. community treasury balances (community_treasuries.balance)
-          5. x402 credits already booked but not yet swept to the hot wallet
+          5. unclaimed creator dividends (x402 is already in user balances)
           6. pending deposits seen on-chain but not yet claimed/credited
+          7. queued and pending withdrawals, including the refundable fee
 
-        Only counting user balances would understate real obligations: escrowed
-        market funds, open bet pools, treasury deposits, x402 reserves and
-        pending deposits are all money the bot still owes even though they are
-        not currently on a user's balance.
+        Reserving a withdrawal immediately debits both principal and fee.
+        Keep both in liabilities until settlement or refund. Read the original
+        fee from the withdrawal note, falling back to the paired fee row.
         """
         with self._lock:
             row = self._conn.execute(
@@ -232,7 +232,20 @@ class LedgerWithdrawMixin:
                        FROM bet_positions bp
                        JOIN bets b ON bp.bet_id = b.id
                       WHERE b.status = 'open') AS bet_pool,
-                    (SELECT COALESCE(SUM(balance), 0) FROM community_treasuries) AS treasury_bal
+                    (SELECT COALESCE(SUM(balance), 0) FROM community_treasuries) AS treasury_bal,
+                    (SELECT COALESCE(SUM(pending_dividends_micro), 0)
+                       FROM creator_token_holders) AS dividends,
+                    (SELECT COALESCE(SUM(amount_micro), 0)
+                       FROM pending_deposits WHERE claimed = 0 AND NOT orphaned) AS pending_deposit_total,
+                    (SELECT COALESCE(SUM(w.amount + COALESCE(
+                         substring(w.note FROM '^fee=([0-9]+)$')::numeric,
+                         (SELECT f.amount FROM tx_log f
+                           WHERE f.kind = 'fee' AND f.note = 'withdraw_id=' || w.id::text
+                             AND f.status IS DISTINCT FROM 'refunded'
+                           ORDER BY f.id LIMIT 1),
+                         0)), 0)
+                       FROM tx_log w
+                      WHERE w.kind = 'withdraw' AND w.status IN ('queued', 'pending')) AS unsettled_withdrawals
                 """
             ).fetchone()
         return (
@@ -240,8 +253,9 @@ class LedgerWithdrawMixin:
             + int(row["market_escrow"])
             + int(row["bet_pool"])
             + int(row["treasury_bal"])
-            + self.x402_unswept_credit_total()
-            + self.pending_deposit_total()
+            + int(row["unsettled_withdrawals"])
+            + int(row["dividends"])
+            + int(row["pending_deposit_total"])
         )
 
 
@@ -252,44 +266,117 @@ class LedgerWithdrawMixin:
         with self._lock:
             row = self._conn.execute(
                 "SELECT COALESCE(SUM(amount_micro), 0) AS s "
-                "FROM pending_deposits WHERE claimed = 0"
+                "FROM pending_deposits WHERE claimed = 0 AND NOT orphaned"
             ).fetchone()
         return int(row["s"])
 
 
 
-    def record_pending(self, tx_hash: str, sender: str, amount_micro: int, block: int | None = None) -> None:
+    def record_pending(
+        self, tx_hash: str, sender: str, amount_micro: int, block: int, *, cutoff: int,
+        block_hash: str | None = None, ambiguous: bool = False,
+    ) -> None:
+        """Reserve the hash immediately. Only a mature observation can verify it.
+
+        On a reorg, a transaction may reappear in another block with different
+        logs. Replace tentative evidence only. The permanent deposit journal
+        also guards backfills after housekeeping pruned a claimed hash.
+        """
+        if block <= 0 or amount_micro <= 0:
+            raise ValueError("Invalid deposit block or amount")
+        with self._lock:
+            cur = self._conn.execute(
+                "INSERT INTO pending_deposits "
+                "(tx_hash, sender, amount_micro, block, verified, block_hash, ambiguous) "
+                "SELECT %s, %s, %s, %s, %s, %s, %s WHERE NOT EXISTS ("
+                "SELECT 1 FROM tx_log WHERE kind = 'deposit' AND tx_hash = %s) "
+                "AND NOT EXISTS (SELECT 1 FROM x402_payments WHERE tx_hash = %s) "
+                "ON CONFLICT (tx_hash) DO UPDATE SET sender = EXCLUDED.sender, "
+                "amount_micro = EXCLUDED.amount_micro, block = EXCLUDED.block, "
+                "verified = EXCLUDED.verified, block_hash = EXCLUDED.block_hash, "
+                "ambiguous = EXCLUDED.ambiguous, orphaned = FALSE "
+                "WHERE pending_deposits.claimed = 0 AND (pending_deposits.block_hash IS NULL "
+                "OR pending_deposits.block_hash IS DISTINCT FROM EXCLUDED.block_hash "
+                "OR (pending_deposits.block = EXCLUDED.block "
+                "AND pending_deposits.amount_micro = EXCLUDED.amount_micro "
+                "AND pending_deposits.ambiguous = EXCLUDED.ambiguous "
+                "AND (pending_deposits.ambiguous OR LOWER(pending_deposits.sender) = LOWER(EXCLUDED.sender))))",
+                (tx_hash, sender, amount_micro, block, block <= cutoff and not ambiguous,
+                 block_hash, ambiguous, tx_hash, tx_hash),
+            )
+            # A repeated hash in the same block cannot have a different set
+            # of transfers. Keep the original liability and pause this scan.
+            # A claimed/pruned hash fails the UPDATE and remains a no-op.
+            if cur.rowcount == 0 and block_hash is not None:
+                held = self._conn.execute(
+                    "UPDATE pending_deposits SET verified = FALSE "
+                    "WHERE tx_hash = %s AND block_hash = %s AND claimed = 0",
+                    (tx_hash, block_hash),
+                ).rowcount
+                if held:
+                    self._conn.commit()
+                    raise RuntimeError(f"Inconsistent deposit evidence for {tx_hash} in block {block}")
+            self._conn.commit()
+
+    def rewind_deposit_scan(self, head: int, cutoff: int) -> None:
+        """Hold open rows beyond the new maturity boundary before requesting logs.
+
+        Commit the rewind and the hold together. If the RPC then fails, the
+        next poll still revisits the affected range even after a long outage.
+        """
         with self._lock:
             self._conn.execute(
-                "INSERT INTO pending_deposits (tx_hash, sender, amount_micro, block) "
-                "VALUES (%s, %s, %s, %s) ON CONFLICT (tx_hash) DO NOTHING",
-                (tx_hash, sender, amount_micro, block),
+                "UPDATE pending_deposits SET verified = FALSE "
+                "WHERE claimed = 0 AND verified AND block > %s", (cutoff,),
+            )
+            self._conn.execute(
+                "UPDATE last_block SET block = LEAST(block, %s) WHERE id = 1", (max(1, head),),
             )
             self._conn.commit()
 
-
-
-    def pending_matured(self, cutoff_block: int | None = None) -> list[dict]:
-        """Distinct senders of unclaimed pending deposits eligible for credit.
-
-        `cutoff_block`: rows whose block is NULL (legacy, pre-confirm-gate) or
-        <= cutoff_block (confirmed on-chain). The deposit scan credits these
-        EVERY sweep from the DB, not only while the deposit's block is still
-        inside the re-scanned log window — so a deposit that matured off-window
-        is still automatically credited.
-        """
+    def missing_deposits(self, start: int, end: int, observed: list[str]) -> list[dict]:
+        """Reconcile missing logs only if the previously observed block is known."""
         with self._lock:
-            if cutoff_block is None:
-                return self._conn.execute(
-                    "SELECT DISTINCT sender FROM pending_deposits WHERE claimed = 0"
-                ).fetchall()
+            rows = self._conn.execute(
+                "SELECT tx_hash, block, block_hash FROM pending_deposits "
+                "WHERE claimed = 0 AND NOT orphaned AND block_hash IS NOT NULL "
+                "AND block BETWEEN %s AND %s AND NOT (tx_hash = ANY(%s))",
+                (start, end, observed),
+            ).fetchall()
+            self._conn.rollback()
+            return rows
+
+    def mark_deposit_orphaned(self, tx_hash: str, block_hash: str) -> None:
+        """Keep the original log as evidence. A re-mined transaction may reappear."""
+        with self._lock:
+            self._conn.execute(
+                "UPDATE pending_deposits SET verified = FALSE, orphaned = TRUE "
+                "WHERE claimed = 0 AND tx_hash = %s AND block_hash = %s",
+                (tx_hash, block_hash),
+            )
+            self._conn.commit()
+
+    def pending_matured(self, cutoff_block: int) -> list[dict]:
+        """A later chain height alone never turns a tentative log into a deposit."""
+        with self._lock:
             return self._conn.execute(
                 "SELECT DISTINCT sender FROM pending_deposits "
-                "WHERE claimed = 0 AND (block IS NULL OR block <= %s)",
+                "WHERE claimed = 0 AND verified AND block <= %s",
                 (cutoff_block,),
             ).fetchall()
 
-
+    def _deposit_owner(self, sender: str) -> int | None:
+        """Lock the routing row until the credit commits, including relinks."""
+        row = self._conn.execute(
+            "SELECT tg_id FROM wallet_links WHERE LOWER(address) = LOWER(%s) FOR SHARE",
+            (sender,),
+        ).fetchone()
+        if not row:
+            row = self._conn.execute(
+                "SELECT tg_id FROM create2_proxies WHERE LOWER(proxy_address) = LOWER(%s) FOR SHARE",
+                (sender,),
+            ).fetchone()
+        return row["tg_id"] if row else None
 
     def claim(self, tg_id: int, tx_hash: str, maturity_block: int | None = None) -> tuple[bool, int, str, str]:
         """Credit a pending deposit to a user. Returns (ok, amount_micro, sender, reason).
@@ -299,35 +386,27 @@ class LedgerWithdrawMixin:
         could /claim somebody else's funds. reason is '' on success, otherwise
         'not_found' | 'claimed' | 'not_owner' | 'not_mature'.
 
-        `maturity_block` (the confirmed-deposit cutoff) mirrors the scanner's
-        confirm gate: rows with block > cutoff are NOT credited here — the caller
-        must verify the deposit has DEPOSIT_CONFIRM_BLOCKS confirmations, or the
-        handler becomes a reorg-exploitable bypass of the maturity gate (credit a
-        still-reorgable deposit, withdraw, and let the reorg delete the backing
-        tx). block NULL rows are legacy pre-gate deposits, credited unconditionally.
+        A verified observation is required even when the caller supplies
+        no additional height limit. Pre-verification rows stay on hold.
         """
         result_ok = False
         result_amount = 0
         result_sender = ""
         with self._lock:
-            if maturity_block is not None:
-                row = self._conn.execute(
-                    "SELECT sender, amount_micro, block FROM pending_deposits WHERE tx_hash = %s",
-                    (tx_hash,),
-                ).fetchone()
-                if row and row["block"] is not None and row["block"] > maturity_block:
-                    self._conn.rollback()
-                    return False, 0, row["sender"], "not_mature"
-            else:
-                row = self._conn.execute(
-                    "SELECT sender, amount_micro, block FROM pending_deposits WHERE tx_hash = %s",
-                    (tx_hash,),
-                ).fetchone()
+            row = self._conn.execute(
+                "SELECT sender, amount_micro, block, verified, claimed FROM pending_deposits "
+                "WHERE tx_hash = %s FOR UPDATE", (tx_hash,),
+            ).fetchone()
             if not row:
                 self._conn.rollback()
                 return False, 0, "", "not_found"
-            linked = self.linked_address(tg_id)
-            if not linked or linked.lower() != row["sender"].lower():
+            if row["claimed"]:
+                self._conn.rollback()
+                return False, 0, row["sender"], "claimed"
+            if not row["verified"] or (maturity_block is not None and row["block"] > maturity_block):
+                self._conn.rollback()
+                return False, 0, row["sender"], "not_mature"
+            if self._deposit_owner(row["sender"]) != tg_id:
                 self._conn.rollback()
                 return False, 0, row["sender"], "not_owner"
             self.ensure_user(tg_id, None, commit=False)
@@ -366,28 +445,18 @@ class LedgerWithdrawMixin:
         return result_ok, result_amount, result_sender, ""
 
     def claim_for_sender(self, tg_id: int, sender: str, maturity_block: int | None = None) -> list[dict]:
-        """Auto-claim pending deposits from a linked sender address.
-
-        `maturity_block`: only claims deposits whose block <= maturity_block
-        (DEPOSIT_CONFIRM_BLOCKS-confirmed on chain). Rows with block NULL are
-        legacy deposits recorded before the confirm gate — claimed unconditionally
-        (they were pre-confirmed when the newer system took over).
-        """
+        """Credit only re-observed transfers belonging to this linked wallet or proxy."""
         claimed_results = []
         with self._lock:
-            if maturity_block is not None:
-                where = (
-                    "WHERE LOWER(sender) = LOWER(%s) AND claimed = 0 "
-                    "AND (block IS NULL OR block <= %s) FOR UPDATE"
-                )
-                params = (sender, maturity_block)
-            else:
-                where = "WHERE LOWER(sender) = LOWER(%s) AND claimed = 0 FOR UPDATE"
-                params = (sender,)
             rows = self._conn.execute(
-                "SELECT tx_hash, amount_micro FROM pending_deposits " + where,
-                params,
+                "SELECT tx_hash, amount_micro FROM pending_deposits "
+                "WHERE LOWER(sender) = LOWER(%s) AND claimed = 0 AND verified "
+                "AND (%s::bigint IS NULL OR block <= %s) ORDER BY tx_hash FOR UPDATE",
+                (sender, maturity_block, maturity_block),
             ).fetchall()
+            if not rows or self._deposit_owner(sender) != tg_id:
+                self._conn.rollback()
+                return []
             self.ensure_user(tg_id, None, commit=False)
             for row in rows:
                 cur = self._conn.execute(
@@ -594,19 +663,24 @@ class LedgerWithdrawMixin:
 
 
 
+    def withdrawals_by_hash(self, tx_hash: str) -> list[dict]:
+        """Include terminal rows so a restarted batch keeps its original event positions."""
+        with self._lock:
+            return self._conn.execute(
+                "SELECT id, amount, counterparty FROM tx_log "
+                "WHERE kind = 'withdraw' AND tx_hash = %s ORDER BY id",
+                (tx_hash,),
+            ).fetchall()
+
     def mark_withdraw_done(self, wd_id: int, tx_hash: str) -> None:
+        """Finish only the matching pending payout or a legacy unlabelled row."""
         with self._lock:
             self._conn.execute(
-                # COALESCE(NULLIF(...)): a legacy row whose hash is unknown
-                # stays NULL (ambiguous) instead of being overwritten with an
-                # empty marker string that would read like a real tx hash.
-                "UPDATE tx_log SET tx_hash = COALESCE(NULLIF(%s, ''), tx_hash), "
-                "status = 'done' WHERE id = %s",
-                (tx_hash, wd_id),
+                "UPDATE tx_log SET status = 'done' WHERE id = %s AND kind = 'withdraw' "
+                "AND ((status = 'pending' AND tx_hash = %s) OR status IS NULL)",
+                (wd_id, tx_hash),
             )
             self._conn.commit()
-
-
 
     def withdraw_queue(self) -> list[dict]:
         """Withdraw rows sitting in the batch queue (not yet broadcast on-chain).
@@ -647,35 +721,26 @@ class LedgerWithdrawMixin:
 
 
     def set_withdraw_batch_hash(self, wd_ids: list[int], tx_hash: str) -> None:
-        """Associate a broadcast tx hash with claimed (pending) rows."""
-        if not wd_ids:
-            return
+        """Bind all rows before broadcasting. A concurrent refund cancels the whole send."""
+        if not wd_ids or not tx_hash:
+            raise ValueError("Missing withdrawal IDs or transaction hash")
         with self._lock:
-            self._conn.execute(
-                "UPDATE tx_log SET tx_hash = %s "
-                "WHERE id = ANY(%s) AND status = 'pending'",
-                (tx_hash, wd_ids),
-            )
-            self._conn.commit()
-
-
+            try:
+                cur = self._conn.execute(
+                    "UPDATE tx_log SET tx_hash = %s WHERE id = ANY(%s) "
+                    "AND kind = 'withdraw' AND status = 'pending' AND tx_hash IS NULL",
+                    (tx_hash, wd_ids),
+                )
+                if cur.rowcount != len(wd_ids):
+                    raise RuntimeError("Withdrawal claim changed before broadcast")
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
 
     def set_withdraw_pending_hash(self, wd_id: int, tx_hash: str) -> None:
-        """Record a known-but-unconfirmed tx hash, leaving the row pending.
-
-        Used when broadcast could not confirm whether the tx landed. The
-        pending-withdraw watcher later settles it from the real receipt
-        (success -> done, revert/stuck -> refund, RPC down -> keep pending).
-        """
-        with self._lock:
-            self._conn.execute(
-                "UPDATE tx_log SET tx_hash = %s WHERE id = %s "
-                "AND COALESCE(status, '') NOT IN ('done', 'refunded')",
-                (tx_hash, wd_id),
-            )
-            self._conn.commit()
-
-
+        """Bind a direct payout under the same pre-broadcast rule as a batch."""
+        self.set_withdraw_batch_hash([wd_id], tx_hash)
 
     def fee_for_withdraw(self, wd_id: int) -> int | None:
         """The fee actually debited for this withdrawal, or None if unknown.
@@ -697,7 +762,9 @@ class LedgerWithdrawMixin:
 
 
 
-    def refund_withdraw(self, wd_id: int, tg_id: int, total_micro: int) -> bool:
+    def refund_withdraw(
+        self, wd_id: int, tg_id: int, total_micro: int, *, expected_hash: str | None = None
+    ) -> bool:
         """Full refund of amount + fee; keeps the rows as an audit trail.
 
         Single-credit guarantee: the withdraw row is first flipped to
@@ -711,14 +778,15 @@ class LedgerWithdrawMixin:
         −amount and −fee with no matching entry, so Σ rows ≠ balance change —
         and a user told their withdrawal failed would still see money leave.
 
-        Returns True if the refund was applied, False if the row was already
-        'done'/'refunded' (no credit happens in that case).
+        Only refund the pending row observed by the caller. A stale timeout
+        with no hash loses to a sender that has already bound the transaction.
         """
         with self._lock:
             flipped = self._conn.execute(
-                "UPDATE tx_log SET status = 'refunded' WHERE id = %s "
-                "AND COALESCE(status, '') NOT IN ('done', 'refunded') RETURNING id",
-                (wd_id,),
+                "UPDATE tx_log SET status = 'refunded' WHERE id = %s AND tg_id = %s "
+                "AND kind = 'withdraw' AND status = 'pending' "
+                "AND tx_hash IS NOT DISTINCT FROM %s RETURNING id",
+                (wd_id, tg_id, expected_hash),
             ).fetchone()
             if flipped is None:
                 self._conn.rollback()

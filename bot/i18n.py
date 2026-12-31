@@ -144,14 +144,14 @@ STRINGS: dict[str, dict[str, str]] = {
             "Внутри бота у тебя свой кошелёк с монетами USDC — как мелочь в кармане, "
             "только в Telegram и в сети Base.\n\n"
             "<b>Благодари деньгами.</b>\n"
-            "Кинул другу /tip — он получил USDC. Поставил на классное сообщение — "
-            "автор получил чаевые. Всё за пару секунд, без карт и банков.\n\n"
+            "Отправь другу чаевые через /tip. В группах платные реакции "
+            "тоже переводят USDC автору сообщения. Суммы — в /help.\n\n"
             "<b>Играй и выигрывай.</b>\n"
             "Ставь на исходы событий в /bets, торгуй на рынках предсказаний /markets — "
             "угадал, забрал больше.\n\n"
-            "<b>Это твой кошелёк.</b>\n"
-            "Вывод куда угодно (/withdraw). "
-            "Все операции видны в блокчейне Base — ничего не спрятано.\n\n"
+            "<b>Как хранятся деньги</b>\n"
+            "Балансом USDC управляет Tippy. Чаевые видны в /history. "
+            "Пополнения и выводы (/withdraw) проходят в сети Base.\n\n"
             "● Мы строим на <b>Base</b> — официальной L2-экосистеме от Coinbase · base.org\n"
             "Автор и поддержка: @b2wmain · @ssrjkk · x.com/ludych1 · github.com/ssrjkk\n"
             "by <b>@ssrjkk</b>"
@@ -161,14 +161,14 @@ STRINGS: dict[str, dict[str, str]] = {
             "Inside the bot you get your own USDC wallet — like loose change in your "
             "pocket, only inside Telegram, living on the Base network.\n\n"
             "<b>Say thanks with money.</b>\n"
-            "Send /tip to a friend — they get USDC. React to a great message — "
-            "its author gets a tip. Takes seconds, no cards or banks involved.\n\n"
+            "Use /tip to send USDC to a friend. Paid reactions in groups "
+            "also send tips to message authors. See /help for amounts.\n\n"
             "<b>Play and win.</b>\n"
             "Back your predictions in /bets, trade on prediction markets in /markets — "
             "guess right and take the pot.\n\n"
-            "<b>The wallet is yours.</b>\n"
-            "Withdraw anywhere (/withdraw). "
-            "Every move is visible on the Base blockchain — nothing hidden.\n\n"
+            "<b>How funds are held</b>\n"
+            "Tippy holds your USDC balance. See /history for tips. "
+            "Deposits and withdrawals (/withdraw) settle on Base.\n\n"
             "● Built on <b>Base</b> — Coinbase's secure and scalable Ethereum L2 · base.org\n"
             "Team & support: @b2wmain · @ssrjkk · x.com/ludych1 · github.com/ssrjkk\n"
             "by <b>@ssrjkk</b>"
@@ -178,13 +178,13 @@ STRINGS: dict[str, dict[str, str]] = {
             "在机器人里你有自己的 USDC 钱包——就像口袋里的零钱，只不过住在 Telegram 里，"
             "运行在 Base 网络上。\n\n"
             "<b>用金钱表达感谢。</b>\n"
-            "给朋友发 /tip——他立刻收到 USDC。给精彩的消息点个 ——作者收到打赏。"
-            "几秒钟搞定，不需要银行卡和银行。\n\n"
+            "通过 /tip 给朋友发送 USDC。群聊中的付费表情也会向消息作者转账。"
+            "具体金额见 /help。\n\n"
             "<b>边玩边赢。</b>\n"
             "在 /bets 押注事件结果，在 /markets 预测市场交易——猜对了就能赢走奖池。\n\n"
-            "<b>钱包属于你。</b>\n"
-            "可以提到任何地方（/withdraw）。"
-            "每笔操作都能在 Base 区块链上查到——没有任何隐瞒。\n\n"
+            "<b>资金托管方式</b>\n"
+            "你的 USDC 余额由 Tippy 托管。打赏记录见 /history。"
+            "充值和提现（/withdraw）通过 Base 网络完成。\n\n"
             "● 基于 <b>Base</b> 构建 —— Coinbase 推出的安全可扩展的 Ethereum L2 · base.org\n"
             "作者与支持：@b2wmain · @ssrjkk · x.com/ludych1 · github.com/ssrjkk\n"
             "by <b>@ssrjkk</b>"
@@ -239,6 +239,11 @@ STRINGS: dict[str, dict[str, str]] = {
         "zh": "\n市场收益：<b>{fees} USDC</b>",
     },
     # ----- deposit -----
+    "dep_not_ready": {
+        "ru": "Адрес пока не подтверждён. Не отправляй средства. Повтори /deposit в личном чате позже.",
+        "en": "The address is not confirmed yet. Do not send funds. Retry /deposit in private chat later.",
+        "zh": "地址尚未确认。请勿转账。稍后在私聊中重试 /deposit。",
+    },
     "dep_head": {
         "ru": "Отправь USDC на адрес бота\n● <b>Сеть Base</b> · монета USDC (ERC-20)",
         "en": "Send USDC to the bot's address\n● <b>Base network</b> · USDC coin (ERC-20)",
@@ -274,11 +279,11 @@ STRINGS: dict[str, dict[str, str]] = {
     "help_full": {
         "ru": (
             "<b>Tippy</b> — экономика сообщества в USDC на <b>Base</b>.\n"
-            "● Сеть Base · монета USDC · все переводы в блокчейне\n\n"
+            "● Пополнение и вывод USDC через Base · чаевые внутри Tippy\n\n"
             "<b>Чаевые</b>\n"
             "• /tip 5 @nick — кинуть 5 USDC\n"
             "• /tip 5 (ответом на сообщение) — кинуть автору\n"
-            "• ////на сообщение — реакция-чаевые (в группах)\n"
+            "• Чаевые за реакции в группах (USDC): {reactions}. Отключить в /settings.\n"
             "• /rain 10 — разбросать 10 USDC случайным участникам группы \n\n"
             "↗ <b>Рынки предсказаний (AMM)</b>\n"
             "• /market create &lt;банк&gt; &lt;вопрос&gt; | &lt;в1&gt; | &lt;в2&gt; [24h] — создать рынок с живыми котировками\n"
@@ -309,17 +314,17 @@ STRINGS: dict[str, dict[str, str]] = {
             "• /paywall create 5 Заголовок — создать платный пост\n"
             "• /paywall list · /paywall buy &lt;id&gt; — купить и открыть\n"
             "• /paywall subscribe @канал — доступ к платному каналу\n\n"
-            "● <b>На Base</b> · USDC (ERC-20) · все транзакции в блокчейне\n"
+            "● <b>Base</b> · USDC (ERC-20)\n"
             "<b>Base</b> — быстрорастущая, безопасная L2-экосистема от Coinbase: base.org\n"
             "Свой кошелёк: /wallet · импорт по сид-фразе: /import"
         ),
         "en": (
             "<b>Tippy</b> — a community economy in USDC on <b>Base</b>.\n"
-            "● Base network · USDC coin · every transfer is on-chain\n\n"
+            "● Deposit and withdraw USDC on Base · tips settle inside Tippy\n\n"
             "<b>Tips</b>\n"
             "• /tip 5 @nick — send 5 USDC\n"
             "• /tip 5 (reply to a message) — tip the author\n"
-            "• ////on a message — reaction tip (in groups)\n"
+            "• Group reaction tips (USDC): {reactions}. Turn off in /settings.\n"
             "• /rain 10 — spread 10 USDC among random group members \n\n"
             "↗ <b>Prediction markets (AMM)</b>\n"
             "• /market create &lt;bank&gt; &lt;question&gt; | &lt;o1&gt; | &lt;o2&gt; [24h] — create a market with live odds\n"
@@ -350,17 +355,17 @@ STRINGS: dict[str, dict[str, str]] = {
             "• /paywall create 5 Title — create a paid post\n"
             "• /paywall list · /paywall buy &lt;id&gt; — buy and unlock\n"
             "• /paywall subscribe @channel — access to a paid channel\n\n"
-            "● <b>On Base</b> · USDC (ERC-20) · all transactions on-chain\n"
+            "● <b>Base</b> · USDC (ERC-20)\n"
             "<b>Base</b> — a fast, secure L2 ecosystem by Coinbase: base.org\n"
             "Your wallet: /wallet · import seed: /import"
         ),
         "zh": (
             "<b>Tippy</b> —— 建立在 <b>Base</b> 上的 USDC 社区经济。\n"
-            "● Base 网络 · USDC 代币 · 所有转账都在链上\n\n"
+            "● 通过 Base 充值和提现 USDC · 打赏在 Tippy 内部结算\n\n"
             "<b>打赏</b>\n"
             "• /tip 5 @昵称 —— 发送 5 USDC\n"
             "• /tip 5（回复某条消息）—— 打赏作者\n"
-            "• 给消息加 ////—— 表情打赏（群聊中）\n"
+            "• 群聊表情打赏（USDC）：{reactions}。可在 /settings 关闭。\n"
             "• /rain 10 —— 把 10 USDC 随机分给群成员 \n\n"
             "↗ <b>预测市场（AMM）</b>\n"
             "• /market create &lt;资金&gt; &lt;问题&gt; | &lt;选项1&gt; | &lt;选项2&gt; [24h] —— 创建实时报价市场\n"
@@ -391,7 +396,7 @@ STRINGS: dict[str, dict[str, str]] = {
             "• /paywall create 5 标题 —— 创建付费帖子\n"
             "• /paywall list · /paywall buy &lt;id&gt; —— 购买并解锁\n"
             "• /paywall subscribe @频道 —— 访问付费频道\n\n"
-            "● <b>基于 Base</b> · USDC（ERC-20）· 所有交易上链\n"
+            "● <b>Base</b> · USDC（ERC-20）\n"
             "<b>Base</b> —— Coinbase 推出、快速安全的 L2 生态：base.org\n"
             "你的钱包：/wallet · 用助记词导入：/import"
         ),
@@ -669,9 +674,9 @@ STRINGS: dict[str, dict[str, str]] = {
         "zh": "✓ 已卖出！\n↘ #{mid} — <b>{label}</b>\n份额：<b>{shares}</b>，价格 {price}\n获得：<b>{value} USDC</b>",
     },
     "market_open": {
-        "ru": "↗ Открытых рынков нет.\nСоздай первый: /market create <банк> <вопрос> | <в1> | <в2>",
+        "ru": "↗ Открытых рынков нет.\nСоздай первый: /market create &lt;банк&gt; &lt;вопрос&gt; | &lt;в1&gt; | &lt;в2&gt;",
         "en": "↗ No open markets.\nCreate the first: /market create &lt;bank&gt; &lt;question&gt; | &lt;o1&gt; | &lt;o2&gt;",
-        "zh": "↗ 暂无开放市场。\n创建第一个：/market create <资金> <问题> | <选项1> | <选项2>",
+        "zh": "↗ 暂无开放市场。\n创建第一个：/market create &lt;资金&gt; &lt;问题&gt; | &lt;选项1&gt; | &lt;选项2&gt;",
     },
     "market_list_header": {
         "ru": "↗ <b>Рынки предсказаний</b> — живые котировки",
@@ -699,9 +704,9 @@ STRINGS: dict[str, dict[str, str]] = {
         "zh": "↗ 没有持仓。市场：/markets",
     },
     "market_trade_format": {
-        "ru": "Формат: /trade &lt;id&gt; <номер> <сумма>",
+        "ru": "Формат: /trade &lt;id&gt; &lt;номер&gt; &lt;сумма&gt;",
         "en": "Format: /trade &lt;id&gt; &lt;option&gt; &lt;amount&gt;",
-        "zh": "格式：/trade &lt;id&gt; <选项> <金额>",
+        "zh": "格式：/trade &lt;id&gt; &lt;选项&gt; &lt;金额&gt;",
     },
     "market_trade_max": {
         "ru": "Максимум за одну сделку: <b>{n} USDC</b>.",
@@ -729,9 +734,9 @@ STRINGS: dict[str, dict[str, str]] = {
         "zh": "金额太小——不发放份额。请增加金额。",
     },
     "market_sell_format": {
-        "ru": "Формат: /sell &lt;id&gt; <номер> [процент%]",
+        "ru": "Формат: /sell &lt;id&gt; &lt;номер&gt; [процент%]",
         "en": "Format: /sell &lt;id&gt; &lt;option&gt; [percent%]",
-        "zh": "格式：/sell &lt;id&gt; <选项> [百分比%]",
+        "zh": "格式：/sell &lt;id&gt; &lt;选项&gt; [百分比%]",
     },
     "market_sell_no_shares": {
         "ru": "У тебя нет долей этого исхода. Позиции: /positions",
@@ -770,9 +775,9 @@ STRINGS: dict[str, dict[str, str]] = {
         "zh": "单笔最大：<b>{n} USDC</b>。",
     },
     "bet_open_empty": {
-        "ru": "Открытых ставок нет.\nСоздай: /bet create <вопрос> | <в1> | <в2>",
+        "ru": "Открытых ставок нет.\nСоздай: /bet create &lt;вопрос&gt; | &lt;в1&gt; | &lt;в2&gt;",
         "en": "No open bets.\nCreate: /bet create &lt;question&gt; | &lt;o1&gt; | &lt;o2&gt;",
-        "zh": "暂无开放投注。\n创建：/bet create <问题> | <选项1> | <选项2>",
+        "zh": "暂无开放投注。\n创建：/bet create &lt;问题&gt; | &lt;选项1&gt; | &lt;选项2&gt;",
     },
     "bet_create_card": {
         "ru": "#{id} <b>{question}</b>\n✓ <b>Решён:</b> {winner}",
@@ -939,6 +944,11 @@ STRINGS: dict[str, dict[str, str]] = {
         "ru": "× Непохоже на адрес Base (0x + 40 hex).",
         "en": "× Doesn't look like a Base address (0x + 40 hex).",
         "zh": "× 看起来不像 Base 地址（0x + 40 位十六进制）。",
+    },
+    "withdraw_check_unavailable": {
+        "ru": "Не удалось проверить адрес в сети Base. Деньги не списаны. Начните вывод заново чуть позже.",
+        "en": "We couldn't check this address on Base. Nothing was debited. Start a new withdrawal later.",
+        "zh": "暂时无法在 Base 网络上验证此地址。未扣款，请稍后重新发起提现。",
     },
     "withdraw_contract": {
         "ru": "× Вывод на контракт заблокирован: средства на контрактном адресе могут быть навсегда утеряны. Укажите личный (EOA) адрес.",
@@ -1126,9 +1136,9 @@ STRINGS: dict[str, dict[str, str]] = {
         "zh": "赢利手续费：{pct}%（归创建者）",
     },
     "bet_empty": {
-        "ru": "Открытых ставок нет.\nСоздай: /bet create <вопрос> | <в1> | <в2>",
+        "ru": "Открытых ставок нет.\nСоздай: /bet create &lt;вопрос&gt; | &lt;в1&gt; | &lt;в2&gt;",
         "en": "No open bets.\nCreate: /bet create &lt;question&gt; | &lt;o1&gt; | &lt;o2&gt;",
-        "zh": "暂无开放投注。\n创建：/bet create <问题> | <选项1> | <选项2>",
+        "zh": "暂无开放投注。\n创建：/bet create &lt;问题&gt; | &lt;选项1&gt; | &lt;选项2&gt;",
     },
     "bet_list_header": {
         "ru": "<b>Открытые ставки</b>",
@@ -1473,9 +1483,9 @@ STRINGS: dict[str, dict[str, str]] = {
         "zh": "频道订阅已到期，访问已关闭。\n续期：/paywall channels",
     },
     "broadcast_format": {
-        "ru": "Формат: /broadcast <текст>",
+        "ru": "Формат: /broadcast &lt;текст&gt;",
         "en": "Format: /broadcast &lt;text&gt;",
-        "zh": "格式：/broadcast <文本>",
+        "zh": "格式：/broadcast &lt;文本&gt;",
     },
     "broadcast_sent": {
         "ru": "Разослано: {n} пользователям.",
@@ -1495,9 +1505,9 @@ STRINGS: dict[str, dict[str, str]] = {
     },
     # ----- market deadline notification -----
     "deadline_notify": {
-        "ru": "Рынок #{id} — «{question}» достиг дедлайна.\nЗакрой: /resolve {id} <номер>.\nИначе после grace-периода любой вернёт деньги.",
+        "ru": "Рынок #{id} — «{question}» достиг дедлайна.\nЗакрой: /resolve {id} &lt;номер&gt;.\nИначе после grace-периода любой вернёт деньги.",
         "en": "Market #{id} — \"{question}\" hit the deadline.\nResolve: /resolve {id} &lt;option&gt;.\nOtherwise anyone can refund after grace period.",
-        "zh": "市场 #{id} ——「{question}」已到截止时间。\n结算：/resolve {id} <选项>。\n否则宽限期后任何人都可以退款。",
+        "zh": "市场 #{id} ——「{question}」已到截止时间。\n结算：/resolve {id} &lt;选项&gt;。\n否则宽限期后任何人都可以退款。",
     },
     "grace_warn": {
         "ru": "! Рынок #{id} — «{question}»: через {hours}ч истекает grace-период.\nЛюбой сможет вернуть деньги: /cancel {id}",
@@ -1617,9 +1627,9 @@ STRINGS: dict[str, dict[str, str]] = {
         "zh": "流动性：{amount} USDC（你的）",
     },
     "market_trade_hint": {
-        "ru": "Торговля: /trade {id} <номер> <сумма> или кнопки: /markets\nЦены движутся с спросом — как на Polymarket.",
+        "ru": "Торговля: /trade {id} &lt;номер&gt; &lt;сумма&gt; или кнопки: /markets\nЦены движутся с спросом — как на Polymarket.",
         "en": "Trade: /trade {id} &lt;option&gt; &lt;amount&gt; or use buttons: /markets\nPrices move with demand — like Polymarket.",
-        "zh": "交易：/trade {id} <选项> <金额> 或使用按钮：/markets\n价格随供需波动——类似 Polymarket。",
+        "zh": "交易：/trade {id} &lt;选项&gt; &lt;金额&gt; 或使用按钮：/markets\n价格随供需波动——类似 Polymarket。",
     },
     "market_card_resolved": {
         "ru": "✓ <b>Решён:</b> {label}",
@@ -1827,9 +1837,9 @@ STRINGS: dict[str, dict[str, str]] = {
         "zh": "频道付费访问已<b>关闭</b>。现有订阅继续有效。",
     },
     "paywall_channel_format": {
-        "ru": "Формат: /paywall channel <цена USDC за 30 дней> или /paywall channel off",
+        "ru": "Формат: /paywall channel &lt;цена USDC за 30 дней&gt; или /paywall channel off",
         "en": "Format: /paywall channel &lt;price USDC per 30 days&gt; or /paywall channel off",
-        "zh": "格式：/paywall channel <每 30 天 USDC 价格> 或 /paywall channel off",
+        "zh": "格式：/paywall channel &lt;每 30 天 USDC 价格&gt; 或 /paywall channel off",
     },
     "paywall_channel_limit": {
         "ru": "! Лимит: не больше {n} платных каналов на юзера.",
@@ -1971,6 +1981,11 @@ STRINGS: dict[str, dict[str, str]] = {
         "en": "Buy: /paywall buy &lt;id&gt;",
         "zh": "购买：/paywall buy &lt;id&gt;",
     },
+    "app_unavailable": {
+        "ru": "Мини-приложение пока недоступно. Открой /menu, чтобы продолжить в чате.",
+        "en": "The Mini App is unavailable. Use /menu to continue in chat.",
+        "zh": "小程序暂时无法使用。请通过 /menu 继续在聊天中操作。",
+    },
     "app_open": {
         "ru": "Открыть приложение",
         "en": "Open app",
@@ -1997,9 +2012,9 @@ STRINGS: dict[str, dict[str, str]] = {
         "zh": "支持 <b>@{user}</b>\n\n将 USDC（<b>Base 网络</b>）发送到：\n<code>{addr}</code>\n\n绑定钱包（/link）后自动到账。打赏 @{user}：/tip 5 @{user}。谢谢！",
     },
     "betcreate_hint_v2": {
-        "ru": "<b>Создание рынка</b>\n\n/bet create <вопрос> | <вариант1> | <вариант2> [24h]\n\nДо 4 вариантов, дедлайн — например <i>24h</i> или <i>7d</i>, по умолчанию <i>{default}</i>. Создатель получает {pct}% от выигрыша победителя.",
+        "ru": "<b>Создание рынка</b>\n\n/bet create &lt;вопрос&gt; | &lt;вариант1&gt; | &lt;вариант2&gt; [24h]\n\nДо 4 вариантов, дедлайн — например <i>24h</i> или <i>7d</i>, по умолчанию <i>{default}</i>. Создатель получает {pct}% от выигрыша победителя.",
         "en": "<b>Create a market</b>\n\n/bet create &lt;question&gt; | &lt;option1&gt; | &lt;option2&gt; [24h]\n\nUp to 4 options, deadline (e.g. <i>24h</i> or <i>7d</i>, default <i>{default}</i>). Creator gets {pct}% of winner's winnings.",
-        "zh": "<b>创建市场</b>\n\n/bet create <问题> | <选项1> | <选项2> [24h]\n\n最多 4 个选项，截止时间（如 <i>24h</i> 或 <i>7d</i>），默认 <i>{default}</i>。创建者获得赢家 {pct}% 手续费。",
+        "zh": "<b>创建市场</b>\n\n/bet create &lt;问题&gt; | &lt;选项1&gt; | &lt;选项2&gt; [24h]\n\n最多 4 个选项，截止时间（如 <i>24h</i> 或 <i>7d</i>），默认 <i>{default}</i>。创建者获得赢家 {pct}% 手续费。",
     },
     "hot_wallet_admin": {
         "ru": "● <b>Hot wallet бота</b>\n\nАдрес: <code>{addr}</code>\n\n! Приватный ключ хранится только в конфигурации сервера. Никогда не выводи его в чат.",
@@ -2097,9 +2112,9 @@ STRINGS: dict[str, dict[str, str]] = {
         "zh": "排队中",
     },
     "state_pending": {
-        "ru": "в сети",
-        "en": "on-chain",
-        "zh": "链上确认中",
+        "ru": "ожидает подтверждения",
+        "en": "awaiting confirmation",
+        "zh": "等待确认",
     },
     "state_refunded": {
         "ru": "возвращено",
@@ -2379,9 +2394,9 @@ STRINGS: dict[str, dict[str, str]] = {
     },
     # ----- basenames (on-chain identity on Base) -----
     "basename_mine": {
-        "ru": "Твой ончейн-нейм: <b>{name}</b>\n\nЭто имя твоего кошелька на Base — по нему тебе можно слать чаевые: /tip {name}",
-        "en": "Your on-chain name: <b>{name}</b>\n\nIt belongs to your wallet on Base — anyone can tip you by it: /tip {name}",
-        "zh": "你的链上名字：<b>{name}</b>\n\n它属于你在 Base 上的钱包——别人可以用它给你打赏：/tip {name}",
+        "ru": "Твой ончейн-нейм: <b>{name}</b>\n\nЭто имя твоего кошелька на Base — по нему тебе можно слать чаевые: /tip 1 {name}",
+        "en": "Your on-chain name: <b>{name}</b>\n\nIt belongs to your wallet on Base — anyone can tip you by it: /tip 1 {name}",
+        "zh": "你的链上名字：<b>{name}</b>\n\n它属于你在 Base 上的钱包——别人可以用它给你打赏：/tip 1 {name}",
     },
     "basename_none": {
         "ru": "У твоего кошелька пока нет Basename (имени вида <b>name.base.eth</b>).\n\nЗарегистрируй на basenames.app и он появится здесь автоматически — по нему можно получать чаевые.",
@@ -2460,9 +2475,9 @@ STRINGS: dict[str, dict[str, str]] = {
         "zh": "× <b>{name}</b> 已被注册。\n所有者：<code>{addr}</code>",
     },
     "basename_owned": {
-        "ru": "<b>{name}</b> — подтверждено, это твой кошелек!\n\nТебе можно слать чаевые по имени: /tip {name}",
-        "en": "<b>{name}</b> — confirmed, it's your wallet!\n\nPeople can tip you by name: /tip {name}",
-        "zh": "<b>{name}</b> — 已确认，是你的钱包！\n\n别人可以用这个名字给你打赏：/tip {name}",
+        "ru": "<b>{name}</b> — подтверждено, это твой кошелек!\n\nТебе можно слать чаевые по имени: /tip 1 {name}",
+        "en": "<b>{name}</b> — confirmed, it's your wallet!\n\nPeople can tip you by name: /tip 1 {name}",
+        "zh": "<b>{name}</b> — 已确认，是你的钱包！\n\n别人可以用这个名字给你打赏：/tip 1 {name}",
     },
     "basename_rpc_error": {
         "ru": "Не удалось проверить имя (RPC недоступен). Попробуй позже.",
@@ -2523,17 +2538,17 @@ STRINGS: dict[str, dict[str, str]] = {
     "create_token_format": {
         "ru": "Формат: /createtoken &lt;name&gt; &lt;SYMBOL&gt; &lt;supply&gt; &lt;price&gt;\nПример: /createtoken \"My Token\" MTK 1000000 0.10",
         "en": "Format: /createtoken &lt;name&gt; &lt;SYMBOL&gt; &lt;supply&gt; &lt;price&gt;\nExample: /createtoken \"My Token\" MTK 1000000 0.10",
-        "zh": "格式：/createtoken <名称> <符号> <供应量> <价格>\n示例：/createtoken \"My Token\" MTK 1000000 0.10",
+        "zh": "格式：/createtoken &lt;名称&gt; &lt;符号&gt; &lt;供应量&gt; &lt;价格&gt;\n示例：/createtoken \"My Token\" MTK 1000000 0.10",
     },
     "token_created": {
-        "ru": "<b>Токен создан!</b>\n\n{name} (${symbol})\nID: <code>{token_id}</code>\n\nДержатели получают дивиденды от твоего заработка автоматически.\nЭто внутренний учётный токен Tippy, не ERC-20 и не on-chain актив.",
-        "en": "<b>Token created!</b>\n\n{name} (${symbol})\nID: <code>{token_id}</code>\n\nHolders receive dividends from your earnings automatically.\nThis is an internal Tippy ledger token, not an ERC-20 or an on-chain asset.",
-        "zh": "<b>代币已创建！</b>\n\n{name}（${symbol}）\nID：<code>{token_id}</code>\n\n持有者自动从你的收入中获得分红。\n这是 Tippy 内部记账代币，不是 ERC-20，也不是链上资产。",
+        "ru": "<b>Токен создан!</b>\n\n{name} (${symbol})\nID: <code>{token_id}</code>\n\nЧаевые и выигрыши не распределяются между держателями автоматически.\nЭто внутренний учётный токен Tippy, не ERC-20 и не on-chain актив.",
+        "en": "<b>Token created!</b>\n\n{name} (${symbol})\nID: <code>{token_id}</code>\n\nTips and winnings are not shared automatically.\nThis is an internal Tippy ledger token, not an ERC-20 or an on-chain asset.",
+        "zh": "<b>代币已创建！</b>\n\n{name}（${symbol}）\nID：<code>{token_id}</code>\n\n小费和奖金不会自动分配给持有者。\n这是 Tippy 内部记账代币，不是 ERC-20，也不是链上资产。",
     },
     "buy_token_format": {
         "ru": "Формат: /buytoken &lt;token_id&gt; &lt;amount&gt;",
         "en": "Format: /buytoken &lt;token_id&gt; &lt;amount&gt;",
-        "zh": "格式：/buytoken &lt;token_id&gt; <数量>",
+        "zh": "格式：/buytoken &lt;token_id&gt; &lt;数量&gt;",
     },
     "token_buy_failed": {
         "ru": "× Не удалось купить токены. Проверь ID и баланс.",
@@ -2541,9 +2556,9 @@ STRINGS: dict[str, dict[str, str]] = {
         "zh": "× 购买代币失败。请检查 ID 和余额。",
     },
     "token_bought": {
-        "ru": "✓ Куплено <b>{amount}</b> токенов за {cost} USDC!\n\nТы будешь получать дивиденды. Проверь: /claim &lt;token_id&gt;",
-        "en": "✓ Bought <b>{amount}</b> tokens for {cost} USDC!\n\nYou'll receive dividends. Check: /claim &lt;token_id&gt;",
-        "zh": "✓ 已购买 <b>{amount}</b> 个代币，花费 {cost} USDC！\n\n你将获得分红。查看：/claim &lt;token_id&gt;",
+        "ru": "✓ Куплено <b>{amount}</b> токенов за {cost} USDC!\n\nПроверить доступные начисления можно командой /claim &lt;token_id&gt;",
+        "en": "✓ Bought <b>{amount}</b> tokens for {cost} USDC!\n\nCheck for existing allocations with /claim &lt;token_id&gt;",
+        "zh": "✓ 已购买 <b>{amount}</b> 个代币，花费 {cost} USDC！\n\n查看已有的分配记录：/claim &lt;token_id&gt;",
     },
     "claim_format": {
         "ru": "Формат: /claim &lt;token_id&gt;",
@@ -2665,9 +2680,9 @@ STRINGS: dict[str, dict[str, str]] = {
     },
     "admin_top_balances": {"ru": "Топ балансов", "en": "Top balances", "zh": "余额排行"},
     "admin_pending_withdraws": {
-        "ru": "Выводов в очереди: {n}",
-        "en": "Withdrawals queued: {n}",
-        "zh": "排队提现：{n}",
+        "ru": "Ожидают подтверждения сети: {n}",
+        "en": "Awaiting network confirmation: {n}",
+        "zh": "等待网络确认：{n}",
     },
     "admin_amm_head": {"ru": "Рынки LMSR", "en": "LMSR markets", "zh": "LMSR 市场"},
     "admin_pool_head": {"ru": "Ставки-пулы", "en": "Pool bets", "zh": "奖池投注"},
@@ -3023,6 +3038,7 @@ def help_text(lang: str | None = None) -> str:
     return t(
         lang,
         "help_full",
+        reactions=" · ".join(f"{emoji} {fees.usdc_label(amount)}" for emoji, amount in config.REACTION_TIPS.items()),
         wd_fee=fees.withdraw_fee_pct_label(),
         min_wd=fees.usdc_label(config.MIN_WITHDRAW_USDC),
     )

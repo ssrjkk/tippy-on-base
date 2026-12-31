@@ -9,6 +9,9 @@ from dotenv import load_dotenv
 load_dotenv(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env"))
 
 BOT_TOKEN: str = os.environ["BOT_TOKEN"]
+BASE_BUILDER_CODE: str = os.environ.get("BASE_BUILDER_CODE", "").strip()
+if BASE_BUILDER_CODE and not re.fullmatch(r"bc_[a-zA-Z0-9_-]{1,252}", BASE_BUILDER_CODE):
+    raise ValueError("BASE_BUILDER_CODE must be one public bc_ code from Base Dashboard")
 BASE_RPC_URL: str = os.environ.get("BASE_RPC_URL", "https://mainnet.base.org")
 # Comma-separated fallback RPC URLs (tried in order if primary fails).
 # Example: https://base-mainnet.g.alchemy.com/v2/KEY,https://base.infura.io/v3/KEY
@@ -161,9 +164,14 @@ DEPOSIT_CONFIRM_BLOCKS: int = int(os.environ.get("DEPOSIT_CONFIRM_BLOCKS", "10")
 # how far a single poll may catch up (chunks * chunk_size blocks).
 DEPOSIT_SCAN_CHUNK_BLOCKS: int = int(os.environ.get("DEPOSIT_SCAN_CHUNK_BLOCKS", "1500"))
 DEPOSIT_SCAN_MAX_CHUNKS_PER_SWEEP: int = int(os.environ.get("DEPOSIT_SCAN_MAX_CHUNKS_PER_SWEEP", "40"))
+if min(DEPOSIT_SCAN_LOOKBACK_BLOCKS, DEPOSIT_CONFIRM_BLOCKS, DEPOSIT_SCAN_CHUNK_BLOCKS,
+       DEPOSIT_SCAN_MAX_CHUNKS_PER_SWEEP) < 1:
+    raise ValueError("Deposit confirmation depth and scan limits must be positive")
+if DEPOSIT_SCAN_CHUNK_BLOCKS * DEPOSIT_SCAN_MAX_CHUNKS_PER_SWEEP <= DEPOSIT_CONFIRM_BLOCKS:
+    raise ValueError("Deposit scan budget must exceed DEPOSIT_CONFIRM_BLOCKS")
 
-# Withdrawal lifecycle: if a withdraw tx is not mined within this window it is
-# considered stuck/dropped and the user is refunded automatically.
+# A timed-out withdrawal can be refunded automatically only before hash binding.
+# Signed payouts remain pending until the receipt resolves their outcome.
 WITHDRAW_STUCK_TIMEOUT_SECONDS: int = int(os.environ.get("WITHDRAW_STUCK_TIMEOUT_SECONDS", "600"))
 
 # Withdrawal batching (P1): /withdraw enqueues; a watcher flushes the queue in
@@ -318,11 +326,11 @@ PAYWALL_LIST_MAX: int = int(os.environ.get("PAYWALL_LIST_MAX", "20"))
 # the daily housekeeping watcher so the DB stays bounded in active groups.
 MESSAGE_INDEX_RETENTION_SECONDS: int = int(os.environ.get("MESSAGE_INDEX_RETENTION_SECONDS", str(90 * 86400)))
 
-# USDC on Base mainnet (well-audited, no custom contracts in MVP).
-# Override for testnet (Base Sepolia: 0x036CbD53842c5426634e7929541eC2318f3dCF7e).
-USDC_ADDRESS: str = os.environ.get(
-    "USDC_ADDRESS", "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
-)
+BASE_USDC = {
+    8453: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+    84532: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+}
+USDC_ADDRESS: str = os.environ.get("USDC_ADDRESS", BASE_USDC[8453])
 USDC_DECIMALS = 6
 
 # Wrapped ETH on Base (canonical address shared with the OP stack).
@@ -431,6 +439,14 @@ SMART_WALLET_ENABLED: bool = os.environ.get("SMART_WALLET_ENABLED", "0") == "1"
 MARKET_SUBSIDY_DAILY_MAX_USDC: Decimal = Decimal(os.environ.get("MARKET_SUBSIDY_DAILY_MAX_USDC", "2000"))
 
 
+def validate_usdc_network(chain_id: int, address: str) -> None:
+    """Reject swapped Base token addresses while allowing custom test tokens."""
+    if chain_id in BASE_USDC:
+        for network, token in BASE_USDC.items():
+            if network != chain_id and address.lower() == token.lower():
+                raise ValueError(f"USDC_ADDRESS belongs to chain {network}, but EXPECTED_CHAIN_ID={chain_id}")
+
+
 def validate() -> None:
     """Fail fast on misconfigured secrets before the bot touches the chain.
 
@@ -464,6 +480,7 @@ def validate() -> None:
 
     if not re.fullmatch(r"0x[0-9a-fA-F]{40}", USDC_ADDRESS):
         raise ValueError(f"USDC_ADDRESS is not a valid Ethereum address: {USDC_ADDRESS!r}")
+    validate_usdc_network(EXPECTED_CHAIN_ID, USDC_ADDRESS)
 
     if ORACLE_PRIVATE_KEY and not re.fullmatch(r"0x[0-9a-fA-F]{64}", ORACLE_PRIVATE_KEY):
         raise ValueError("ORACLE_PRIVATE_KEY must be 0x + 64 hex chars")

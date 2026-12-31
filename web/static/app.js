@@ -2,11 +2,11 @@ const $ = (id) => document.getElementById(id);
 document.body.classList.add("js");
 
 const REDUCED_MOTION = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-let DEMO_MODE = false;
+const DEMO_MODE = new URLSearchParams(location.search).get("demo") === "1";
 
 const DEMO_DATA = {
   info: {
-    bot_username: "tippy_on_base_bot",
+    bot_username: "",
     chain_name: "Base",
     chain_id: 8453,
     usdc_address: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
@@ -25,7 +25,7 @@ const DEMO_DATA = {
       deposit_confirmations: 10,
     },
     fees: { withdraw_pct: 1, win_pct: 2 },
-    x402: { enabled: false, min_usdc: 0.01, max_usdc: 100, invoice_ttl_seconds: 900 },
+    x402: { enabled: false, min_usdc: 0.01, max_usdc: 1000, invoice_ttl_seconds: 300 },
     smart_wallet_enabled: false,
     onchain_markets_enabled: false,
     ai_mode: "data",
@@ -40,30 +40,30 @@ const DEMO_DATA = {
   },
   stats: {
     volume_usdc: 148920.5,
-    volume_30d_usdc: 42611,
+    volume_30d_usdc: 42150,
     users: 1842,
-    open_markets: 7,
+    open_markets: 1,
     transactions: 11408,
     fees_usdc: 684.5,
   },
   solvency: {
     liabilities_usdc: 26184.1,
     pending_deposits_usdc: 415,
-    reserve_usdc: 8640.4,
+    reserve_usdc: 8636.4,
     reserves_source: "vault",
     vault_balance_usdc: 34820.5,
-    vault_address: "0x1111111111111111111111111111111111111111",
+    vault_address: "Demo",
     hot_wallet_balance_usdc: 0,
-    coverage_pct: 104.24,
+    coverage_pct: 100,
     solvent: true,
   },
-  wallet: { address: "0x2222222222222222222222222222222222222222", balance_usdc: 34820.5 },
+  wallet: { address: "Демо · адреса для пополнения нет", balance_usdc: 0 },
   predictions: [
     {
       id: 14,
-      question: "Will Base daily active addresses exceed 3M before Q1 2027?",
+      question: "Will Base daily active addresses exceed 3M in the next 7 days?",
       status: "open",
-      close_at: Math.floor(Date.now() / 1000) + 86400 * 40,
+      close_at: Math.floor(Date.now() / 1000) + 86400 * 7,
       options: [
         { index: 0, label: "YES", price_pct: 64.2 },
         { index: 1, label: "NO", price_pct: 35.8 },
@@ -71,13 +71,13 @@ const DEMO_DATA = {
       liquidity_usdc: 4280.5,
       volume_usdc: 18240.25,
       traders: 184,
-      creator: { id: 1, username: "ssrjkk" },
+      creator: { id: 1, username: "demo_creator" },
     },
     {
       id: 15,
-      question: "Will native USDC supply on Base surpass $6B by March 2027?",
+      question: "Will native USDC supply on Base surpass $6B in the next 21 days?",
       status: "open",
-      close_at: Math.floor(Date.now() / 1000) + 86400 * 70,
+      close_at: Math.floor(Date.now() / 1000) + 86400 * 21,
       options: [
         { index: 0, label: "YES", price_pct: 41.5 },
         { index: 1, label: "NO", price_pct: 58.5 },
@@ -85,7 +85,7 @@ const DEMO_DATA = {
       liquidity_usdc: 3151,
       volume_usdc: 9800,
       traders: 122,
-      creator: { id: 2, username: "builder" },
+      creator: { id: 2, username: "demo_builder" },
     },
   ],
   markets: [
@@ -95,31 +95,19 @@ const DEMO_DATA = {
       status: "open",
       close_at: Math.floor(Date.now() / 1000) + 86400 * 10,
       options: [
-        { index: 0, label: "Команда A", probability: 62, pool_usdc: 120, backers: 14 },
-        { index: 1, label: "Команда B", probability: 38, pool_usdc: 74, backers: 9 },
+        { index: 0, label: "Команда A", probability: 61.9, pool_usdc: 120, backers: 14 },
+        { index: 1, label: "Команда B", probability: 38.1, pool_usdc: 74, backers: 9 },
       ],
       pot_usdc: 194,
       total_backers: 23,
-      creator: { id: 3, username: "fan" },
+      creator: { id: 3, username: "demo_fan" },
     },
   ],
   leaderboard: [
-    { username: "jesse.base.eth", total_usdc: 14820.5 },
-    { username: "builders.base.eth", total_usdc: 11340 },
-    { username: "ssrjkk.base.eth", total_usdc: 9650.25 },
+    { username: "demo_user_1", total_usdc: 14820.5 },
+    { username: "demo_user_2", total_usdc: 11340 },
+    { username: "demo_user_3", total_usdc: 9650.25 },
   ],
-  quote: {
-    shares_usdc: 14.8,
-    avg_price_usdc: 0.675,
-    cost_usdc: 10,
-    price_before_pct: 64.2,
-    price_after_pct: 69.9,
-    payout_usdc: 14.8,
-    profit_usdc: 4.8,
-    roi_pct: 48,
-    max_trade_usdc: 500,
-    min_trade_usdc: 0.01,
-  },
 };
 
 function demoPayload(path) {
@@ -128,20 +116,32 @@ function demoPayload(path) {
   if (path.startsWith("/api/solvency")) return DEMO_DATA.solvency;
   if (path.startsWith("/api/wallet")) return DEMO_DATA.wallet;
   if (path.startsWith("/api/volume_history")) {
-    return Array.from({ length: 14 }, (_, i) => ({
-      day: new Date(Date.now() - (13 - i) * 86400000).toISOString().slice(0, 10),
-      volume_usdc: 500 + (i + 1) * 137.5,
+    const count = Number(new URL(path, location.origin).searchParams.get("days") || 14);
+    return Array.from({ length: count }, (_, i) => ({
+      day: new Date(Date.now() - (count - 1 - i) * 86400000).toISOString().slice(0, 10),
+      volume_usdc: 1956 - ((count - 1 - i) % 30) * 38,
     }));
   }
   if (path.startsWith("/api/predictions")) return DEMO_DATA.predictions;
   if (path.startsWith("/api/markets")) return path.includes("status=resolved") ? [] : DEMO_DATA.markets;
   if (path.startsWith("/api/onchain/markets")) return [];
   if (path.startsWith("/api/leaderboard")) return DEMO_DATA.leaderboard;
-  if (path.startsWith("/api/prediction/") && path.includes("/quote")) return DEMO_DATA.quote;
+  if (path.startsWith("/api/prediction/") && path.includes("/quote")) {
+    // Illustrate a fixed-price fill only. No execution, fees or price impact.
+    const params = new URL(path, location.origin).searchParams;
+    const cost = Number(params.get("amount"));
+    const limits = DEMO_DATA.info.limits;
+    if (cost < limits.min_trade_usdc || cost > limits.max_trade_usdc || !Number.isFinite(cost)) return null;
+    const market = DEMO_DATA.predictions.find(m => m.id === Number(path.split("/")[3]));
+    const pricePct = market.options.find(o => o.index === Number(params.get("option"))).price_pct;
+    const shares = cost * 100 / pricePct;
+    return { ...limits, cost_usdc: cost, shares_usdc: shares, avg_price_usdc: pricePct / 100,
+      price_before_pct: pricePct, price_after_pct: pricePct, payout_usdc: shares,
+      profit_usdc: shares - cost, roi_pct: (shares - cost) / cost * 100 };
+  }
   if (path.startsWith("/api/ask")) {
     return { mode: "data", answer: "Демо-режим: в примере 2 открытых LMSR-рынка. Самый ликвидный — #14, вероятность YES 64,2%." };
   }
-  if (path.startsWith("/api/health")) return { ok: true, demo: true };
   return {};
 }
 
@@ -153,12 +153,8 @@ function paintTelemetry(label) {
 }
 
 async function fetchJson(path, options) {
+  if (DEMO_MODE) return demoPayload(path);
   const response = await fetch(path, options);
-  if (response.headers.get("x-tippy-demo-mode") === "true") {
-    DEMO_MODE = true;
-    paintTelemetry("DEMO DATA");
-    return demoPayload(path);
-  }
   if (!response.ok) {
     let body = null;
     try { body = await response.json(); } catch (e) { /* non-JSON error */ }
@@ -249,14 +245,14 @@ async function loadInfo() {
     const info = await fetchJson("/api/info");
     const username = info.bot_username;
     const tgLink = username ? "https://t.me/" + encodeURIComponent(username) : null;
-    if (tgLink) {
+    if (tgLink && !DEMO_MODE) {
       document.querySelectorAll("[data-tg-link]").forEach((a) => {
         a.href = tgLink;
         a.target = "_blank";
         a.rel = "noopener";
       });
     }
-    renderTelegramWidget(username);
+    if (!DEMO_MODE) renderTelegramWidget(username);
     renderTerms(info);
     renderCommands(info);
     renderConsoleCommands(info);
@@ -288,7 +284,7 @@ function paintTelemetryNetwork(info) {
 
 /* The reserves bar is the panel's own three figures laid end to end: what is
  * owed, the part of it still in flight, and what is left over. `pending` is one
- * of the six liability categories, not a fourth thing beside them, so it is cut
+ * of the seven liability categories, not a fourth thing beside them, so it is cut
  * out of the owed segment instead of added to the total. */
 function paintReserves(s) {
   const cov = $("telemetryCoverage");
@@ -337,7 +333,7 @@ function paintStatus(info) {
   const x402 = info.x402 || {};
   cell("statusX402Badge", "statusX402Text", !!x402.enabled,
     "origin отвечает 402 и зачитывает платёж; границы счёта публикует /api/info.",
-    "Счёт за один HTTP-запрос выключен: эндпоинт отвечает 404, а не 402.");
+    DEMO_MODE ? "В демо счета x402 не выставляются." : "Сервис x402 отключён. Запрос счёта вернёт 503.");
 }
 
 /* The Telegram Login Widget renders inline so signing in never leaves the
@@ -348,12 +344,6 @@ function renderTelegramWidget(username) {
   const box = $("tg-widget");
   if (!box || box.dataset.ready) return;
   box.dataset.ready = "1";
-  if (DEMO_MODE) {
-    box.innerHTML = '<div class="hint">Демо-режим: авторизация доступна в '
-      + '<a class="m-link" href="https://t.me/' + encodeURIComponent(username || "TippyOnBaseBot")
-      + '" target="_blank" rel="noopener">Telegram-боте</a>.</div>';
-    return;
-  }
   if (!username) {
     box.innerHTML = '<div class="hint">Имя бота не настроено — вход через Telegram недоступен.</div>';
     return;
@@ -518,9 +508,15 @@ function fmtDay(day) {
   return d + "." + m;
 }
 
+let chartDays = Number(document.querySelector('#chart-ranges [aria-pressed="true"]').dataset.days);
+let chartSeries = [];
+let chartTotal = 0;
+let chartSeq = 0;
 async function loadVolumeChart() {
+  const seq = ++chartSeq;
   try {
     const days = await fetchJson("/api/volume_history?days=" + chartDays);
+    if (seq !== chartSeq) return;
     chartSeries = days;
     chartTotal = days.reduce((sum, d) => sum + d.volume_usdc, 0);
     const el = $("volume-chart");
@@ -545,6 +541,7 @@ async function loadVolumeChart() {
     }).join("");
     chartSummaryTotal();
   } catch (e) {
+    if (seq !== chartSeq) return;
     chartSeries = [];
     chartTotal = 0;
     $("volume-chart").innerHTML = '<div class="empty">Не удалось загрузить график</div>';
@@ -803,7 +800,7 @@ function marketCard(m, i) {
       <div class="market-footer">
         <span class="pot">Пул: <b>${fmtUSDC(m.pot_usdc)} USDC</b> · ${escapeHtml(String(m.total_backers))}&nbsp;чел.</span>
         <span class="pot">
-          <a class="m-link" href="/m/${m.id}">Подробнее →</a>
+          ${DEMO_MODE ? "" : `<a class="m-link" href="/m/${m.id}">Подробнее →</a>`}
           <span class="market-author">@${escapeHtml(m.creator.username || ("id" + m.creator.id))}</span>
         </span>
       </div>
@@ -998,7 +995,7 @@ async function requestQuote() {
   const url = "/api/prediction/" + quoteMarket.id + "/quote"
     + "?option=" + quoteOption + "&amount=" + encodeURIComponent(amount);
   let q = null;
-  let refusal = "";
+  let refusal = DEMO_MODE ? "Введите сумму в пределах указанного диапазона." : "";
   try {
     q = await fetchJson(url);
   } catch (e) {
@@ -1244,10 +1241,10 @@ function setupX402(info) {
   amount.min = cfg.min_usdc;
   amount.max = cfg.max_usdc;
   amount.step = "0.01";
-  $("x402Bounds").textContent = "Этот сайт выставляет счета от "
+  $("x402Bounds").textContent = (DEMO_MODE ? "Пример счёта на сумму от " : "Сумма счёта от ")
     + fmtUSDC(cfg.min_usdc) + " до " + fmtUSDC(cfg.max_usdc) + " USDC, счёт живёт "
     + cfg.invoice_ttl_seconds + " с."
-    + (cfg.enabled ? "" : " Приём x402 здесь выключен, поэтому запрос ответит 503.");
+    + (cfg.enabled || DEMO_MODE ? "" : " Сервис x402 отключён. Запрос счёта вернёт 503.");
   const chips = [cfg.min_usdc, 1, cfg.max_usdc].filter((v, i, all) =>
     v >= cfg.min_usdc && v <= cfg.max_usdc && all.indexOf(v) === i);
   $("x402Amounts").innerHTML = chips.map((v) =>
@@ -1274,7 +1271,7 @@ $("x402Ask").addEventListener("click", async () => {
     return;
   }
   if (DEMO_MODE) {
-    setMsg("x402Msg", "Демо-режим: счёт x402 не выставляется. Подключите origin с BACKEND_URL.", false);
+    setMsg("x402Msg", "Демо-режим: счёт x402 не выставляется.", false);
     return;
   }
   const btn = $("x402Ask");
@@ -1559,7 +1556,6 @@ function escapeHtml(s) {
 
 async function loadOnchainMarkets() {
   try {
-    const net = await netInfo();
     const markets = await fetchJson("/api/onchain/markets");
     const section = $("onchain-markets");
     const el = $("onchain-markets-list");
@@ -1570,6 +1566,7 @@ async function loadOnchainMarkets() {
       section.hidden = true;
       return;
     }
+    const net = await netInfo();
     searchIndex.onchain = markets;
     section.hidden = false;
     /* Reveal only un-hides on intersection, and this section can be unhidden
@@ -1634,6 +1631,24 @@ window.addEventListener("tippy:created", () => {
   loadOnchainMarkets();
   loadStats();
 });
+
+if (DEMO_MODE) {
+  document.title = "Tippy · Демо";
+  document.querySelector(".hero-sub").textContent = "Благодарите за помощь чаевыми в USDC прямо в Telegram. Изучайте рынки прогнозов и следите за резервами. В демо все суммы вымышлены.";
+  for (const link of document.querySelectorAll('[data-tg-link], #authArea a, a[href="/app"]')) {
+    link.href = /^[01]$/.test(document.documentElement.dataset.signedIn) ? "/app?demo=1" : "/app.html?demo=1";
+    link.textContent = "Демо Mini App";
+  }
+  document.querySelector(".brand").href = "/?demo=1";
+  for (const node of document.querySelectorAll('.nav-tg, #workspace-section, a[href^="/api/"], .footer-legal, #copyWalletAddress, #quoteTrade, #oracle, #treasury p.hint')) {
+    node.hidden = true;
+  }
+  document.querySelector("#treasury h2").textContent = "Резервы · демоданные";
+  document.querySelector("#quoteDrawer .drawer-foot .hint").textContent = "Пример по фиксированной цене без комиссий и влияния на рынок. Сделка не совершается.";
+  $("x402Ask").disabled = true;
+  $("x402Ask").textContent = "Счета в демо отключены";
+  paintTelemetry("DEMO DATA");
+}
 
 loadInfo();
 loadStats();

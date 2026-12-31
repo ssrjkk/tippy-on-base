@@ -173,6 +173,7 @@ class Callback:
         self.data = data
         self.from_user = User(from_id)
         self.message = AnswerRecorder(bot)
+        self.message.chat = Chat()
         self.answers = []
 
     async def answer(self, text=None, show_alert=False):
@@ -237,6 +238,14 @@ def test_cmd_start_help(ledger):
     run(cmd_start(m, CommandObject(command="start", args=None)))
     assert m.answers and "Tippy" in m.answers[0][0]
     assert ledger.user_exists(ALICE)
+
+    from bot import config, fees, i18n
+
+    for lang in i18n.LANGS:
+        text = i18n.help_text(lang)
+        assert "////" not in text
+        for emoji, amount in config.REACTION_TIPS.items():
+            assert f"{emoji} {fees.usdc_label(amount)}" in text
 
 
 def test_cmd_start_donate_landing(ledger, monkeypatch):
@@ -343,6 +352,29 @@ def test_cmd_deposit(ledger, monkeypatch):
     run(cmd_deposit(m))
     assert m.photos and "0x" in m.photos[0][1]
 
+    from unittest.mock import AsyncMock
+
+    from bot import create2
+
+    proxy = "0x" + "bc" * 20
+    monkeypatch.setattr(create2, "is_create2_enabled", lambda: True)
+    monkeypatch.setattr(create2, "verified_proxy", lambda _: proxy)
+    monkeypatch.setattr(create2, "deploy_proxy", AsyncMock(return_value=None))
+    assert "0x" not in run(handlers._deposit_text(ALICE))
+    failed = Message("/deposit")
+    run(cmd_deposit(failed))
+    assert not failed.photos and "0x" not in failed.answers[0][0]
+    assert ledger.create2_proxy_of(ALICE) is None
+    monkeypatch.setattr(create2, "deploy_proxy", AsyncMock(return_value=proxy))
+    success = Message("/deposit")
+    run(cmd_deposit(success))
+    assert proxy in success.photos[0][1]
+    assert proxy in run(handlers._deposit_text(ALICE))
+    group = Callback("dep", ALICE)
+    group.message.chat = Chat(type="group")
+    run(handlers.on_menu(group))
+    assert group.answers[0][1] and group.message.text is None
+
 
 def test_cmd_donate_shows_link(ledger):
     m = Message("/donate")
@@ -350,10 +382,26 @@ def test_cmd_donate_shows_link(ledger):
     assert f"donate_{ALICE}" in m.answers[0][0]
 
 
-def test_cmd_claim_bad_format(ledger):
+def test_cmd_claim_bad_format(ledger, monkeypatch):
     m = Message("/claim notahash")
     run(cmd_claim(m))
     assert "Формат" in m.answers[0][0]
+
+    # The token ID from /createtoken is also a valid /claim argument.
+    from unittest.mock import AsyncMock
+
+    from bot.handlers import _common as common
+
+    token = SimpleNamespace(token_id="ct_2001_1234567890")
+    create = AsyncMock(return_value=token)
+    claim = AsyncMock(return_value=0)
+    monkeypatch.setattr(common.creator_tokens, "create_token", create)
+    monkeypatch.setattr(common.creator_tokens, "claim_dividends", claim)
+    run(handlers.cmd_create_token(Message('/createtoken "My Token" MTK 1000000 0.10')))
+    create.assert_awaited_once_with(creator_tg_id=ALICE, name="My Token", symbol="MTK",
+                                    total_supply=1_000_000, initial_price_micro=100_000)
+    run(cmd_claim(Message(f"/claim {token.token_id}")))
+    claim.assert_awaited_once_with(token.token_id, ALICE)
 
 
 def test_cmd_claim_ok(ledger, monkeypatch):
@@ -361,7 +409,7 @@ def test_cmd_claim_ok(ledger, monkeypatch):
         return 999_999_999
 
     monkeypatch.setattr(handlers.base, "deposit_cutoff", _cutoff)
-    ledger.record_pending("0x" + "1" * 64, ACC.address, 5_000_000)
+    ledger.record_pending("0x" + "1" * 64, ACC.address, 5_000_000, block=100, cutoff=490)
     nonce = ledger.new_link_nonce(ALICE, ACC.address)
     ledger.confirm_link(ALICE, ACC.address, nonce)
     m = Message("/claim 0x" + "1" * 64)
@@ -376,7 +424,7 @@ def test_cmd_claim_other_users_deposit_rejected(ledger, monkeypatch):
         return 999_999_999
 
     monkeypatch.setattr(handlers.base, "deposit_cutoff", _cutoff)
-    ledger.record_pending("0x" + "1" * 64, ACC.address, 5_000_000)
+    ledger.record_pending("0x" + "1" * 64, ACC.address, 5_000_000, block=100, cutoff=490)
     nonce = ledger.new_link_nonce(ALICE, ACC.address)
     ledger.confirm_link(ALICE, ACC.address, nonce)
     m = Message("/claim 0x" + "1" * 64, from_id=BOB, username="bob")
@@ -402,7 +450,7 @@ def test_cmd_claim_not_mature(ledger, monkeypatch):
         return 10_000
 
     monkeypatch.setattr(handlers.base, "deposit_cutoff", _cutoff)
-    ledger.record_pending("0x" + "1" * 64, ACC.address, 5_000_000, block=2_000_000)
+    ledger.record_pending("0x" + "1" * 64, ACC.address, 5_000_000, block=2_000_000, cutoff=490)
     nonce = ledger.new_link_nonce(ALICE, ACC.address)
     ledger.confirm_link(ALICE, ACC.address, nonce)
     m = Message("/claim 0x" + "1" * 64)
@@ -555,6 +603,18 @@ def test_cmd_tip_throttled(ledger):
 # ---------- withdraw ----------
 
 
+@pytest.fixture
+def withdraw_rpc(monkeypatch):
+    """Only successful withdrawal tests opt into a simulated Base EOA."""
+    from bot.chain import core
+
+    eth = SimpleNamespace(chain_id=handlers.config.EXPECTED_CHAIN_ID, get_code=lambda addr: b"")
+    rpc = SimpleNamespace(eth=eth)
+    monkeypatch.setattr(core, "w3", rpc)
+    monkeypatch.setattr(core, "_w3_providers", [rpc])
+    return eth
+
+
 def _wd_token(m):
     """Pull the one-shot confirmation token out of a /withdraw prompt."""
     confirm, cancel = m.answers[0][1].inline_keyboard[0]
@@ -569,7 +629,7 @@ def _wd_tap(token, verdict="y", from_id=ALICE):
     return cb
 
 
-def test_cmd_withdraw_stages_before_debiting(ledger):
+def test_cmd_withdraw_stages_before_debiting(ledger, withdraw_rpc):
     """/withdraw only asks; the money moves on the confirm tap."""
     ledger.credit(ALICE, 10_000_000, "deposit")
     m = Message(f"/withdraw {ACC.address} 5", from_id=ALICE)
@@ -592,7 +652,7 @@ def test_cmd_withdraw_stages_before_debiting(ledger):
     assert ledger.pending_withdraws() == []  # not yet broadcast
 
 
-def test_cmd_withdraw_cancel_tap_moves_nothing(ledger):
+def test_cmd_withdraw_cancel_tap_moves_nothing(ledger, withdraw_rpc):
     ledger.credit(ALICE, 10_000_000, "deposit")
     m = Message(f"/withdraw {ACC.address} 5", from_id=ALICE)
     run(cmd_withdraw(m))
@@ -602,7 +662,7 @@ def test_cmd_withdraw_cancel_tap_moves_nothing(ledger):
     assert ledger.withdraw_queue() == []
 
 
-def test_cmd_withdraw_confirm_is_single_use(ledger):
+def test_cmd_withdraw_confirm_is_single_use(ledger, withdraw_rpc):
     """A double-click must not reserve the payout twice."""
     ledger.credit(ALICE, 10_000_000, "deposit")
     m = Message(f"/withdraw {ACC.address} 5", from_id=ALICE)
@@ -615,7 +675,7 @@ def test_cmd_withdraw_confirm_is_single_use(ledger):
     assert len(ledger.withdraw_queue()) == 1
 
 
-def test_cmd_withdraw_stale_prompt_cannot_be_confirmed(ledger, monkeypatch):
+def test_cmd_withdraw_stale_prompt_cannot_be_confirmed(ledger, withdraw_rpc, monkeypatch):
     """Staging a newer request retires the older prompt's buttons."""
     monkeypatch.setattr(handlers.config, "MONEY_CMD_COOLDOWN_SECONDS", 0)
     ledger.credit(ALICE, 20_000_000, "deposit")
@@ -631,7 +691,7 @@ def test_cmd_withdraw_stale_prompt_cannot_be_confirmed(ledger, monkeypatch):
     assert ledger.withdraw_queue() == []
 
 
-def test_cmd_withdraw_queued_row_is_not_refunded(ledger):
+def test_cmd_withdraw_queued_row_is_not_refunded(ledger, withdraw_rpc):
     """A confirmed withdrawal leaves exactly one queued row.
 
     The handler never sends to the chain, so it can never refund either: the
@@ -656,7 +716,7 @@ def test_cmd_withdraw_bad_format(ledger):
     assert "Формат" in m.answers[0][0]
 
 
-def test_cmd_withdraw_insufficient(ledger):
+def test_cmd_withdraw_insufficient(ledger, withdraw_rpc):
     m = Message(f"/withdraw {ACC.address} 5", from_id=ALICE)
     run(cmd_withdraw(m))
     assert "Недостаточно" in m.answers[0][0]
@@ -689,6 +749,7 @@ def test_cmd_withdraw_refuses_first_party_addresses(ledger, monkeypatch):
     for addr, reason in (
         ("0x" + "0" * 40, "Нулевой адрес"),
         (str(hot_wallet()).lower(), "самого бота"),
+        (handlers.config.USDC_ADDRESS.lower(), "заблокирован"),
         ("0x" + "a" * 40, "хранилище бота"),
         ("0x" + "c" * 40, "приёмный пул x402"),
     ):
@@ -698,6 +759,34 @@ def test_cmd_withdraw_refuses_first_party_addresses(ledger, monkeypatch):
         assert "Недостаточно" not in m.answers[0][0], addr
     assert ledger.balance(ALICE) == Decimal("10.000000")
     assert ledger.withdraw_queue() == []
+
+
+def test_cmd_withdraw_checks_address_before_staging_and_before_debit(ledger, withdraw_rpc, monkeypatch):
+    ledger.credit(ALICE, 10_000_000, "deposit")
+    monkeypatch.setattr(handlers.config, "MONEY_CMD_COOLDOWN_SECONDS", 0)
+
+    def unavailable(addr):
+        raise ConnectionError("rpc offline")
+
+    withdraw_rpc.get_code = unavailable
+    m = Message(f"/withdraw {ACC.address} 5")
+    run(cmd_withdraw(m))
+    assert "Деньги не списаны" in m.answers[0][0]
+    assert m.answers[0][1] is None
+    assert not ledger._conn.execute("SELECT 1 FROM withdraw_confirmations").fetchone()
+
+    for new_probe, refusal in [(unavailable, "Деньги не списаны"), (lambda addr: b"\x60", "заблокирован")]:
+        withdraw_rpc.get_code = lambda addr: b""
+        m = Message(f"/withdraw {ACC.address} 5")
+        run(cmd_withdraw(m))
+        token = _wd_token(m)
+        withdraw_rpc.get_code = new_probe
+        cb = _wd_tap(token)
+        assert refusal in cb.message.text
+        assert cb.answers == [(cb.message.text, True)]
+        assert "устарел" in _wd_tap(token).message.text
+        assert ledger.balance(ALICE) == Decimal("10")
+        assert ledger.withdraw_queue() == []
 
 
 def test_cmd_withdraw_blocks_contract_destination(ledger, monkeypatch):
@@ -727,7 +816,7 @@ def test_cmd_withdraw_blocks_contract_destination(ledger, monkeypatch):
     assert ledger.balance(ALICE) == Decimal("10.000000")
 
 
-def test_cmd_withdraw_throttled(ledger):
+def test_cmd_withdraw_throttled(ledger, withdraw_rpc):
     ledger.credit(ALICE, 10_000_000, "deposit")
     m1 = Message(f"/withdraw {ACC.address} 1", from_id=ALICE)
     run(cmd_withdraw(m1))
@@ -738,7 +827,7 @@ def test_cmd_withdraw_throttled(ledger):
     assert ledger.balance(ALICE) == Decimal("10.000000")  # nothing debited yet
 
 
-def test_cmd_withdraw_daily_limit(ledger, monkeypatch):
+def test_cmd_withdraw_daily_limit(ledger, withdraw_rpc, monkeypatch):
     from bot import config
 
     monkeypatch.setattr(handlers.config, "MONEY_CMD_COOLDOWN_SECONDS", 0)
@@ -768,7 +857,7 @@ def test_withdraw_refusal_names_each_reason(ledger):
     assert ledger.balance(ALICE) == Decimal("10.000000")
 
 
-def test_cmd_withdraw_balance_gone_by_confirm_tap(ledger):
+def test_cmd_withdraw_balance_gone_by_confirm_tap(ledger, withdraw_rpc):
     """Staging holds no funds — if the balance moved on, the confirm tap says
     'not enough' rather than queueing a payout that cannot be paid."""
     ledger.credit(ALICE, 10_000_000, "deposit")
@@ -943,6 +1032,13 @@ def test_cmd_top(ledger):
     m = Message("/top", from_id=ALICE)
     run(cmd_top(m))
     assert "alice" in m.answers[0][0]
+
+    ledger.set_setting(ALICE, "lang", "en")
+    cb = Callback("top", ALICE)
+    run(on_menu(cb))
+    translated = Message("/top", from_id=ALICE)
+    run(cmd_top(translated))
+    assert cb.message.text == translated.answers[0][0] != m.answers[0][0]
 
 
 def test_cmd_top_reads_names_once_whatever_the_leaderboard_size(ledger):
@@ -1235,7 +1331,7 @@ MENU_SCREEN_CALLBACKS = ['bal', 'dep', 'top', 'hist', 'bets', 'donate', 'stats',
 
 
 @pytest.mark.parametrize("data", MENU_SCREEN_CALLBACKS)
-def test_every_menu_screen_leaves_a_way_back(ledger, data):
+def test_every_menu_screen_leaves_a_way_back(ledger, data, monkeypatch):
     """`_edit_menu(cb, text)` with no keyboard deletes the buttons from the
     message it replaces, and ten of the fourteen menu buttons did exactly that:
     one tap on «Баланс» and the menu was gone until the user retyped /menu.
@@ -1247,6 +1343,15 @@ def test_every_menu_screen_leaves_a_way_back(ledger, data):
     routes = {btn.callback_data
               for row in cb.message.markup.inline_keyboard for btn in row}
     assert 'menu' in routes, f"{data} offers {sorted(r for r in routes if r)}"
+
+    if data == "miniapp":
+        from bot import config, i18n
+
+        assert cb.message.text == i18n.t("ru", "app_unavailable")
+        assert all(not b.web_app for row in cb.message.markup.inline_keyboard for b in row)
+        monkeypatch.setattr(config, "MINI_APP_URL", "https://tippy.example.com")
+        run(on_menu(cb))
+        assert cb.message.markup.inline_keyboard[0][0].web_app.url == "https://tippy.example.com/app"
 
 
 def test_cmd_deposit_linked(ledger):
@@ -1360,6 +1465,23 @@ def test_tip_chip_flow_moves_the_money_and_notifies(ledger, monkeypatch):
     assert ledger.balance(BOB) == Decimal("11.000000")
     assert ledger.balance(ALICE) == Decimal("39.000000")
     assert any(chat_id == BOB and "10" in text for chat_id, text in bot.sent)
+
+    # An old button must obey a newly lowered limit, down to one micro-unit.
+    from bot.handlers.tips import amount_kb
+
+    monkeypatch.setattr(handlers.config, "MAX_TIP_USDC", Decimal("5"))
+    assert [cd for _, cd in _kb_buttons(amount_kb())] == ["tip:a:5"]
+    for amount in ("0", "5.000001", "10", "50"):
+        rejected = Callback(f"tip:a:{amount}", ALICE, bot=bot)
+        run(cb_tip_pick(rejected))
+        assert rejected.answers[0][1] is True
+        run(cb_tip_pick(Callback(f"tip:r:{amount}:{BOB}", ALICE, bot=bot)))
+        assert ledger.balance(BOB) == Decimal("11")
+        assert ledger.balance(ALICE) == Decimal("39")
+    run(cb_tip_pick(Callback(f"tip:r:5:{BOB}", ALICE, bot=bot)))
+    assert ledger.balance(BOB) == Decimal("16")
+    monkeypatch.setattr(handlers.config, "MAX_TIP_USDC", Decimal("0.5"))
+    assert not amount_kb().inline_keyboard
 
 
 def test_tip_chip_to_yourself_is_refused_without_moving_money(ledger):
@@ -2938,6 +3060,10 @@ def test_cmd_subscribe_resolves_the_peer(ledger, monkeypatch):
     monkeypatch.setattr(common, "recurring", RecurringPaymentStore("."))
     ledger.credit(ALICE, 50_000_000, "deposit")
     ledger.ensure_user(BOB, "bob")
+
+    for amount in ("0.0000001", "5.0000001"):
+        run(cmd_subscribe(Message(f"/subscribe @bob {amount} daily")))
+        assert ledger.recurring_list_for_user(ALICE) == []
 
     args = "@bob 5 daily"
     m = Message(f"/subscribe {args}")

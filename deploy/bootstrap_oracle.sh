@@ -3,18 +3,15 @@
 # One-shot bootstrap for the Tippy bot on Oracle Cloud Free Tier.
 # Run this ONCE on a fresh Ubuntu 22.04/24.04 (x86_64 or ARM) VM as root:
 #
-#     curl -fsSL https://raw.githubusercontent.com/ssrjkk/Tippy-on-base/main/deploy/bootstrap_oracle.sh | sudo bash
+#     sudo --preserve-env=BOT_TOKEN,CLOUDFLARE_TUNNEL_TOKEN,MINI_APP_URL bash deploy/bootstrap_oracle.sh
 #
 # It installs Docker, clones the repo, prepares .env, brings up the stack
 # (postgres + app + cloudflared), and verifies the app/tunnel/Mini App.
 # It AUTO-GENERATES a fresh hot-wallet private key and WALLET_ENC_KEY on the
 # server (keys never leave the VM) and prints the DEPOSIT_ADDRESS to top up.
 #
-# Minimum one-shot call (pass your real BOT_TOKEN):
-#     sudo BOT_TOKEN=<token> bash -c "curl -fsSL \
-#       https://raw.githubusercontent.com/ssrjkk/Tippy-on-base/main/deploy/bootstrap_oracle.sh | bash"
-#
-# Then fund the printed DEPOSIT_ADDRESS with a little ETH (gas) + USDC on Base.
+# Export BOT_TOKEN and CLOUDFLARE_TUNNEL_TOKEN before the first run.
+# Verify the chain and the deposit address before arranging funding.
 #
 # The Telegram Mini App button needs a STABLE https URL. Simplest free option:
 # a Cloudflare Tunnel to a hostname you control — set MINI_APP_URL and
@@ -32,20 +29,22 @@ fatal() { printf '[bootstrap] ERROR: %s\n' "$*" >&2; exit 1; }
 # inject into the secrets file.
 set_kv() {
     local k="$1" v="$2" f="$3"
-    if [ "$(printf '%s' "$v" | grep -c $'\n' || true)" -gt 0 ]; then
+    if [[ "$v" == *$'\n'* || "$v" == *$'\r'* ]]; then
         fatal "refusing to write ${k}: values with newlines are not supported"
     fi
-    if grep -q "^${k}=" "$f"; then
-        awk -v k="$k" -v v="$v" 'BEGIN { FS="="; OFS="=" }
-            $1 == k { print k, v; rewritten = 1; next }
-            { print }
-            END { if (!rewritten) print k, v }' "$f" > "${f}.tmp"
-    else
-        cp "$f" "${f}.tmp"
-        printf '%s=%s\n' "$k" "$v" >> "${f}.tmp"
-    fi
-    mv "${f}.tmp" "$f"
-    chmod 600 "$f"
+    local tmp
+    tmp=$(mktemp "${f}.XXXXXX")
+    # ENVIRON preserves literal backslashes that awk -v would interpret.
+    TIPPY_VALUE="$v" awk -v k="$k" '
+        index($0, k "=") == 1 {
+            if (!rewritten) print k "=" ENVIRON["TIPPY_VALUE"]
+            rewritten = 1
+            next
+        }
+        { print }
+        END { if (!rewritten) print k "=" ENVIRON["TIPPY_VALUE"] }
+    ' "$f" > "$tmp" || { rm -f "$tmp"; return 1; }
+    mv "$tmp" "$f"
 }
 
 : "${REPO_URL:=https://github.com/ssrjkk/Tippy-on-base.git}"
@@ -93,15 +92,15 @@ if [ ! -d "$APP_DIR/.git" ]; then
     git clone --depth 1 --branch "$BRANCH" "$REPO_URL" "$APP_DIR"
 else
     log "Repo present; pulling latest $BRANCH..."
-    git -C "$APP_DIR" fetch --all --prune
-    git -C "$APP_DIR" reset --hard "origin/$BRANCH"
+    git -C "$APP_DIR" fetch origin "$BRANCH"
+    git -C "$APP_DIR" merge --ff-only FETCH_HEAD
 fi
 
 # --- .env: respect pre-seeded env, else use template -------------------------
 cd "$APP_DIR"
 if [ ! -f .env ]; then
-    cp deploy/prod.env.example .env
-    chmod 600 .env
+    install -m 600 deploy/prod.env.example .env
+    set_kv POSTGRES_PASSWORD "$(openssl rand -hex 32)" .env
     log "Created .env from deploy/prod.env.example."
 else
     log "Existing .env found; leaving it untouched (fixing permissions)."
@@ -109,18 +108,25 @@ else
 fi
 
 # Merge env vars that were pre-seeded (exported before running).
-vars="BOT_TOKEN BOT_USERNAME ADMIN_TG_ID HOT_WALLET_KEY WALLET_ENC_KEY \
+vars="BOT_TOKEN BOT_USERNAME ADMIN_TG_ID HOT_WALLET_KEY WALLET_ENC_KEY SECRET_KEY \
 POSTGRES_PASSWORD CLOUDFLARE_TUNNEL_TOKEN MINI_APP_URL AI_API_KEY \
 BASE_RPC_URL BASE_RPC_FALLBACK_URLS"
 changed=0
 for v in $vars; do
-    eval "val=\${$v:-}"
+    val="${!v:-}"
     if [ -n "${val}" ]; then
         set_kv "$v" "${val}" .env
         changed=1
     fi
 done
 [ "$changed" = 1 ] && log "Merged pre-seeded env vars into .env."
+
+# Compose expects a named tunnel. Do not silently change the password on an
+# existing database volume, which retains its original credentials.
+grep -Eq '^CLOUDFLARE_TUNNEL_TOKEN=.+$' .env || fatal "Set CLOUDFLARE_TUNNEL_TOKEN for the Compose tunnel."
+if ! grep -Eq '^POSTGRES_PASSWORD=.+$' .env || grep -qx 'POSTGRES_PASSWORD=change-me-strong-password' .env; then
+    fatal "Set POSTGRES_PASSWORD to match the database before starting Compose."
+fi
 
 # --- auto-generate missing secrets (key NEVER leaves the server) ------------
 # Hot wallet: any 32 random bytes (well below secp256k1 order, ~2^-127 chance
@@ -158,9 +164,7 @@ fi
 btoken=$(grep -E '^BOT_TOKEN=' .env | tail -1 | cut -d= -f2- || true)
 case "$btoken" in
     ""|123456:ABC*|*YourBotToken*)
-        fatal "BOT_TOKEN is not set or still a placeholder. Pass it when running:
-    sudo bash -c \"BOT_TOKEN=$btoken ... curl ... | bash\"
-    or edit $APP_DIR/.env. (Hot-wallet key is already generated and saved.)"
+        fatal "Set BOT_TOKEN in the environment or in $APP_DIR/.env."
         ;;
 esac
 
@@ -179,8 +183,7 @@ for i in $(seq 1 60); do
     sleep 5
 done
 if [ "$healthy" != 1 ]; then
-    log "WARNING: app container not reported healthy in time. Check logs:"
-    docker compose -f "$APP_DIR/docker-compose.yml" logs --tail=40 app || true
+    fatal "App health check timed out. Inspect the app logs before retrying."
 else
     log "app is healthy (web server up, migrations applied)."
 
@@ -211,7 +214,8 @@ done
 
 # --- verify the public Mini App URL returns 200 ------------------------------
 mini=$(grep -E '^MINI_APP_URL=' "$APP_DIR/.env" | cut -d= -f2- || true)
-if [ -n "$mini" ]; then
+if [ -n "$mini" ] && [ "$mini" != "https://app.yourdomain.com" ]; then
+    mini="${mini%/}"
     log "Verifying Mini App reaches the internet: ${mini}/app"
     reach=0
     for i in $(seq 1 12); do

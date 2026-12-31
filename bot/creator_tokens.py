@@ -15,6 +15,7 @@ import asyncio
 import json
 import os
 import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -140,7 +141,7 @@ class CreatorTokenRegistry:
     ) -> CreatorToken:
         """Create a new creator token."""
         token = CreatorToken(
-            token_id=f"ct_{creator_tg_id}_{int(time.time())}",
+            token_id=f"ct_{creator_tg_id}_{uuid.uuid4().hex}",
             creator_tg_id=creator_tg_id,
             name=name,
             symbol=symbol,

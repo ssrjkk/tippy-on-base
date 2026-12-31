@@ -25,19 +25,26 @@ print('Private key:', acct.key.hex())
 
 ### 2.2 Rotate HOT_WALLET_KEY
 
-**Pre-rotation (15 min before):**
-1. Check no pending withdrawals: `python -c "from bot.ledger import ledger; print(ledger.pending_withdraws())"`
-2. Pause the bot: `kill` or `docker compose stop app`
-3. Final solvency snapshot: `curl http://localhost:8000/api/solvency`
+**Before a planned rotation**
+
+1. Pause new withdrawal requests and allow the payout workers to finish.
+2. Check both the queue and pending payouts using the [withdrawal queries](OPERATIONS.md#withdrawal-reconciliation).
+   Resolve every outstanding row. A transaction with a hash can still settle after a timeout.
+3. Save a final solvency snapshot from `GET /api/solvency` while the API is running.
+4. Stop the app and recheck the database for requests that raced with shutdown.
+   If the outstanding payouts query returns any rows, reconcile them before changing the signing key.
 
 **Rotation steps:**
 1. Generate new key (section 2.1)
 2. Fund new hot wallet with gas: send ~0.001 ETH from old hot wallet
 3. Update `.env`: `HOT_WALLET_KEY=0xNEW_KEY_HERE`
 4. Update `WALLET_ENC_KEY` if encryption key also rotates
-5. Restart bot: `python launch.py`
-6. Verify: `curl http://localhost:8000/api/solvency` — balances unchanged
-7. Test: `/deposit` → `/withdraw 0.01 0x...` → confirm on Base
+5. Restore the reserve backing and any required vault relayer permissions before reopening withdrawals.
+6. Apply the updated environment and start the app. For Compose, use `docker compose up -d`.
+7. Compare `GET /api/solvency` with the saved snapshot and reconcile any differences.
+8. For an authorized test, use `/deposit` and then `/withdraw <addr> <amt>`.
+   Respect the configured minimum and leave enough balance for the fee. Verify the
+   recipient's USDC transfer and the matching completed ledger entry.
 
 **Post-rotation:**
 1. Send remaining USDC from old hot wallet to new hot wallet on-chain

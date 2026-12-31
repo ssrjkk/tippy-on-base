@@ -15,6 +15,7 @@
   var state = null;
   var staged = null;      // staged withdrawal, awaiting confirm
   var stagedTimer = null;
+  var withdrawalBusy = false;
   var pick = { trade: null, bet: null, oc: null };
   var createKind = 'market';
 
@@ -112,6 +113,7 @@
     if (!r.ok) {
       var error = new Error(reason(body));
       error.httpStatus = r.status;
+      error.confirmationClosed = r.headers.get('X-Withdrawal-Confirmation') === 'closed';
       throw error;
     }
     return body || {};
@@ -169,13 +171,14 @@
     return isFinite(v) ? v : 0;
   }
 
-  function micro(x) { return Math.floor(x * MICRO); }
+  function micro(x) { return Math.round(x * MICRO); }
 
   /* ---------- session ---------- */
 
   function signedOut() {
     me = null;
     state = null;
+    dropStaged(null);
     $('workspace').hidden = true;
     $('connect').hidden = false;
     $('authArea').innerHTML = '<a class="btn btn-ghost btn-sm" href="#workspace-section">Войти</a>';
@@ -304,6 +307,7 @@
   }
 
   async function boot() {
+    if (DEMO_MODE) return;
     wireConnect();
     initHeroCanvas();
     reportLoginFailure();
@@ -636,13 +640,20 @@
   }
 
   async function stageWithdraw() {
+    if (withdrawalBusy) return;
+    var session = me;
     var address = $('wdAddress').value.trim();
     var amount = num('wdAmount');
     if (!address) return showError('wdMsg', 'Укажите адрес получателя.');
     if (amount <= 0) return showError('wdMsg', 'Сумма должна быть больше нуля.');
     clearMsg('wdMsg');
+    dropStaged(null);
+    withdrawalBusy = true;
     try {
-      staged = await post('/api/mini/withdraw', { address: address, amount: amount });
+      var quote = await post('/api/mini/withdraw', { address: address, amount: amount });
+      if (session !== me || address !== $('wdAddress').value.trim() || amount !== num('wdAmount')) return;
+      if (!quote.ok || !quote.staged || !quote.token) throw new Error('Не удалось получить подтверждение.');
+      staged = quote;
       $('wdRvAmount').textContent = exact(staged.amount) + ' USDC';
       $('wdRvFee').textContent = exact(staged.fee) + ' USDC';
       $('wdRvTotal').textContent = exact(staged.total) + ' USDC';
@@ -651,7 +662,9 @@
       $('wdReview').hidden = false;
       countdownTtl(staged.expires_in);
       showOk('wdMsg', 'Предложение зафиксировано. Проверьте сумму и подтвердите.');
-    } catch (e) { showError('wdMsg', e.message); }
+    } catch (e) {
+      if (session === me) showError('wdMsg', e.message);
+    } finally { withdrawalBusy = false; }
   }
 
   function countdownTtl(seconds) {
@@ -668,7 +681,7 @@
       paint();
       if (left <= 0) {
         clearInterval(stagedTimer);
-        dropStaged('Время подтверждения вышло — оформите вывод заново.');
+        if (!withdrawalBusy) dropStaged('Время подтверждения вышло — оформите вывод заново.');
       }
     }, 1000);
   }
@@ -681,11 +694,16 @@
   }
 
   async function confirmWithdraw(go) {
-    if (!staged) return;
+    if (!staged || withdrawalBusy) return;
     var token = staged.token;
+    withdrawalBusy = true;
     clearMsg('wdMsg');
     try {
       var r = await post('/api/mini/withdraw/confirm', { token: token, confirm: go });
+      if (!staged || staged.token !== token) return;
+      if (!(r.ok && r.queued && r.withdraw_id) && !r.cancelled) {
+        throw new Error('Ответ неполный. Проверьте историю операций перед повтором.');
+      }
       dropStaged(null);
       if (r.cancelled) {
         showOk('wdMsg', 'Вывод отменён, средства не списаны.');
@@ -696,18 +714,22 @@
       await refreshBalance(r.new_balance);
       await loadState();
     } catch (e) {
-      dropStaged(null);
+      if (!staged || staged.token !== token) return;
+      if (e.confirmationClosed) dropStaged(null);
       showError('wdMsg', e.message);
-    }
+    } finally { withdrawalBusy = false; }
   }
 
   // Fee is ceil(amount * pct), charged on top, so "всё" steps down until the
   // total fits the balance exactly — the same inequality the server checks.
   function withdrawMax() {
     var bal = micro(state ? state.balance_usdc : 0);
-    var pct = (info.fees.withdraw_pct || 0) / 100;
-    var a = Math.floor(bal / (1 + pct));
-    while (a > 0 && a + Math.max(1, Math.ceil(a * pct)) > bal) a -= 1;
+    if (info.fees.withdraw_pct == null) return;
+    var pct = Number(info.fees.withdraw_pct);
+    var total = function (amount) { return amount + Math.max(1, Math.ceil(amount * pct / 100)); };
+    var a = Math.floor(bal * 100 / (100 + pct));
+    while (a > 0 && total(a) > bal) a -= 1;
+    while (total(a + 1) <= bal) a += 1;
     $('wdAmount').value = (a / MICRO).toFixed(6).replace(/0+$/, '').replace(/\.$/, '');
   }
 
@@ -1026,6 +1048,11 @@
   }
 
   function wireWorkspace() {
+    function editWithdrawal() {
+      if (staged && !withdrawalBusy) dropStaged('Данные изменены. Проверьте вывод заново.');
+    }
+    $('wdAmount').addEventListener('input', editWithdrawal);
+    $('wdAddress').addEventListener('input', editWithdrawal);
     $('tradeMarket').addEventListener('change', renderTradeOptions);
     $('betPick').addEventListener('change', renderBetOptions);
     $('ocMarket').addEventListener('change', renderOnchain);
@@ -1039,6 +1066,7 @@
       if (act === 'tab') return switchTab(el.dataset.tab);
       if (act === 'pick') return pickOption(el);
       if (act === 'chip') {
+        if (el.dataset.target === 'wdAmount') editWithdrawal();
         $(el.dataset.target).value = el.dataset.value;
         document.querySelectorAll('#' + el.parentNode.id + ' .amount-chip').forEach(function (c) {
           c.classList.remove('active');
@@ -1046,7 +1074,7 @@
         el.classList.add('active');
         return;
       }
-      if (act === 'withdrawMax') return withdrawMax();
+      if (act === 'withdrawMax') { editWithdrawal(); return withdrawMax(); }
       if (act === 'sendTip') return sendTip();
       if (act === 'stageWithdraw') return stageWithdraw();
       if (act === 'confirmWithdraw') return confirmWithdraw(true);

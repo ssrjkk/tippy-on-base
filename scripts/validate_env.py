@@ -15,6 +15,7 @@ import sys
 
 import dotenv
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 dotenv.load_dotenv()
 
 ERRORS = []
@@ -139,7 +140,6 @@ if ai_key and len(ai_key) < 8:
 # /v1/models on this host, and a keyless public fallback. So the validator asks
 # that code what it will do instead of guessing from AI_API_KEY.
 try:
-    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     from bot import ai as _ai
 
     ready = _ai.configured()
@@ -168,6 +168,16 @@ if not usdc:
     ERRORS.append("USDC_ADDRESS is required")
 elif not re.fullmatch(r"0x[0-9a-fA-F]{40}", usdc):
     ERRORS.append(f"USDC_ADDRESS {usdc!r} is not a valid Ethereum address")
+elif not ERRORS:
+    try:
+        from bot import config
+    except (KeyError, RuntimeError, ValueError, ArithmeticError):
+        ERRORS.append("Cannot load bot configuration to verify USDC_ADDRESS. Check EXPECTED_CHAIN_ID and environment settings.")
+    else:
+        try:
+            config.validate_usdc_network(config.EXPECTED_CHAIN_ID, usdc)
+        except ValueError as exc:
+            ERRORS.append(str(exc))
 
 # --- Feature-gated contract addresses ---
 smart_enabled = os.environ.get("SMART_WALLET_ENABLED", "").strip() == "1"

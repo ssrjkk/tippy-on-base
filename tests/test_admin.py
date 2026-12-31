@@ -183,6 +183,7 @@ def test_the_treasury_shows_the_balances_it_says_it_shows(ledger, monkeypatch):
     async def vault():
         return 100.0
 
+    monkeypatch.setattr(base.config, "VAULT_ADDRESS", "0x" + "ab" * 20)
     monkeypatch.setattr(base, "hot_balance", hot, raising=False)
     monkeypatch.setattr(base, "vault_balance", vault, raising=False)
     ledger.ensure_user(ALICE, "alice")

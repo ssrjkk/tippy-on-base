@@ -63,29 +63,57 @@ def _posix(path: Path) -> str:
 
 
 def _shell(statement: str) -> subprocess.CompletedProcess[str]:
-    """Run one statement with the shared script library already sourced."""
-    return subprocess.run(
-        [_bash(), "-c", f'set -euo pipefail; . "{_posix(PG_ENV)}"; {statement}'],
+    """Require a verdict from the validator itself, even for an expected refusal."""
+    script = (
+        f'set -euo pipefail; . "{_posix(PG_ENV)}"; declare -F pg_archive_is_real >/dev/null; '
+        f'rc=0; {statement} || rc=$?; echo "validator=$rc"; exit "$rc"'
+    )
+    result = subprocess.run(
+        [_bash(), "-c", script],
         capture_output=True,
         text=True,
         encoding="utf-8",
         errors="replace",
         timeout=120,
     )
+    # A missing interpreter, a failed source or a syntax error can also exit
+    # nonzero. None is evidence that a corrupt archive was rejected.
+    assert result.returncode in (0, 1) and result.stdout.strip() == f"validator={result.returncode}", (
+        f"No valid archive verdict (exit {result.returncode}): {result.stdout!r} {result.stderr!r}"
+    )
+    return result
 
 
-def _stub_dump(bin_dir: Path, body: str) -> None:
+def _stub_dump(bin_dir: Path, body: str, tool: str = "pg_dump") -> None:
     """A `pg_dump` the scripts find first on PATH: no connection, fixed output."""
-    stub = bin_dir / "pg_dump"
+    stub = bin_dir / tool
     stub.write_text(f"#!/usr/bin/env bash\n{body}\n", encoding="utf-8", newline="\n")
     # Git Bash derives the exec bit from the Windows ACL, so ask bash itself to set it.
     subprocess.run([_bash(), "-c", f'chmod 755 "{_posix(stub)}"'], check=True, timeout=60)
 
 
-def _run_script(script: str, args: list[str], tmp_path: Path, stub_body: str) -> subprocess.CompletedProcess[str]:
+def _run_script(
+    script: str, args: list[str], tmp_path: Path, stub_body: str, *, fallback=False, confirm=""
+) -> subprocess.CompletedProcess[str]:
+    # A real checkout may carry credentials. Exercise only the copied scripts.
+    project = tmp_path / "test project"
+    scripts = project / "scripts"
+    scripts.mkdir(parents=True, exist_ok=True)
+    for name in (script, PG_ENV.name):
+        shutil.copyfile(SCRIPTS / name, scripts / name)
+    (project / ".env").write_bytes(
+        b"AI_PROVIDERS=a|url|key|model\n"
+        b"POSTGRES_PASSWORD=stub%40pass\n"
+        b"DATABASE_URL=postgresql://stub:${POSTGRES_PASSWORD}@127.0.0.1:1/fallback\n"
+        b"BACKUP_REMOTE=disabled_by_environment\n"
+        b"ALERT_WEBHOOK=disabled_by_environment\n"
+    )
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
-    _stub_dump(bin_dir, stub_body)
+    if "--compose" in args:
+        _stub_dump(bin_dir, stub_body, "docker")
+    else:
+        _stub_dump(bin_dir, stub_body, "psql" if script == "restore_db.sh" else "pg_dump")
     env = {
         **os.environ,
         "PATH": os.pathsep.join([_posix(bin_dir), os.environ["PATH"]]),
@@ -95,16 +123,18 @@ def _run_script(script: str, args: list[str], tmp_path: Path, stub_body: str) ->
         "ALERT_WEBHOOK": "",
         "BACKUP_REMOTE": "",
     }
+    if fallback:
+        env.pop("DATABASE_URL")
     return subprocess.run(
-        [_bash(), _posix(SCRIPTS / script), *args],
+        [_bash(), _posix(scripts / script), *args],
         capture_output=True,
         text=True,
         encoding="utf-8",
         errors="replace",
         timeout=180,
         env=env,
-        cwd=_posix(ROOT),
-        input="",
+        cwd=_posix(project),
+        input=confirm,
     )
 
 
@@ -186,6 +216,16 @@ def test_a_real_dump_is_kept_and_named(script, tmp_path):
     assert len(kept) == 1, f"{script} wrote {len(kept)} archives for one run"
     assert gzip.decompress(kept[0].read_bytes()).decode() == DUMP_TEXT
 
+    fallback_url = "postgresql://stub:stub%40pass@127.0.0.1:1/fallback"
+    check_target = f'[[ "$2" == "{fallback_url}" ]] || exit 19\n'
+    dumped = _run_script(script, [_posix(out_dir)], tmp_path, check_target + STUB_DUMP_BODY, fallback=True)
+    assert dumped.returncode == 0, dumped.stdout + dumped.stderr
+    restored = _run_script(
+        "restore_db.sh", [_posix(kept[0])], tmp_path,
+        f'[[ "${{!#}}" == "{fallback_url}" ]] || exit 20\ncat', fallback=True, confirm="yes\n",
+    )
+    assert restored.returncode == 0 and DUMP_TEXT in restored.stdout, restored.stdout + restored.stderr
+
 
 def test_the_monitor_reports_rows_read_off_the_archive_it_wrote(tmp_path):
     """The count used to come from a second `pg_dump` call given an option that does
@@ -194,6 +234,23 @@ def test_the_monitor_reports_rows_read_off_the_archive_it_wrote(tmp_path):
     result = _run_script("backup_and_monitor.sh", [_posix(out_dir)], tmp_path, STUB_DUMP_BODY)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "users rows in the dump: 1" in result.stdout, result.stdout
+
+    # The Compose database is not exposed on the host. Stub its client and
+    # prove the drill uses the chosen database even with DATABASE_URL present.
+    folder = tmp_path / "compose"
+    dumped = _run_script(
+        "backup_and_monitor.sh", ["--compose", _posix(folder)], tmp_path,
+        '[[ "$*" == *"exec -T db pg_dump -U tippy -d tippy "* ]] || exit 21\n' + STUB_DUMP_BODY,
+    )
+    assert dumped.returncode == 0, dumped.stdout + dumped.stderr
+    archive, = _archives_in(folder)
+    restored = _run_script(
+        "restore_db.sh", ["--compose", "tippy_verify", _posix(archive)], tmp_path,
+        '[[ "$*" == *"exec -T db psql -U tippy "* ]] || exit 22\n'
+        '[[ "${!#}" == --version ]] && exit 0\n'
+        '[[ "${!#}" == tippy_verify ]] || exit 23\ncat', confirm="yes\n",
+    )
+    assert restored.returncode == 0 and DUMP_TEXT in restored.stdout, restored.stdout + restored.stderr
 
 
 def test_restore_refuses_an_archive_with_no_dump_before_it_asks_to_overwrite(tmp_path):
@@ -349,6 +406,26 @@ def _run_bash(body: str) -> subprocess.CompletedProcess:
     )
 
 
+def test_bootstrap_writes_single_line_values_verbatim(tmp_path):
+    bootstrap = (ROOT / "deploy" / "bootstrap_oracle.sh").read_text(encoding="utf-8")
+    # Run only the dotenv editor. Never run the installer or start services.
+    helpers = bootstrap[bootstrap.index("fatal() {"):bootstrap.index(': "${REPO_URL:=')]
+    env = tmp_path / "test.env"
+    env.write_bytes(b"BOT_TOKEN=example\nKEEP=1\n")
+    body = 'set -euo pipefail\n' + helpers + f'\nfile="{_posix(env)}"\n'
+    result = _run_bash(body + (
+        "set_kv BOT_TOKEN '1234:sample' \"$file\"\n"
+        "set_kv EXTRA 'a|b&c\\t$d' \"$file\"\n"
+    ))
+    assert result.returncode == 0, result.stderr
+    expected = b"BOT_TOKEN=1234:sample\nKEEP=1\nEXTRA=a|b&c\\t$d\n"
+    assert env.read_bytes() == expected
+    for separator in (r"\n", r"\r"):
+        result = _run_bash(body + f"set_kv EXTRA $'a{separator}b' \"$file\"")
+        assert result.returncode == 1 and "newlines" in result.stderr
+        assert env.read_bytes() == expected
+
+
 def test_the_release_gate_prints_what_the_failing_command_said():
     """`check` used to run every command with `>/dev/null 2>&1`, so a red
     `[FAIL] pytest suite passes` arrived with no reason attached and the operator had
@@ -411,4 +488,22 @@ def test_the_release_gate_does_not_silence_its_own_checks():
         if re.match(r"^\s*(warn_)?check\s", line) and "2>/dev/null" in line
     ]
     assert offenders == [], "\n".join(offenders)
+
+    gate = (SCRIPTS / RELEASE_GATE).read_text(encoding="utf-8")
+    assert not re.search(r"^\s*(?:source|\.)\s+\.env\b", gate, re.M)
+    assert "PYTHON_DOTENV_DISABLED=1" in gate
+    assert "docker compose config --quiet" in gate
+    assert '("current", "--check-heads")' in gate
+    guard = re.search(r"^validate_test_targets\(\) \{.*?^\}", gate, re.S | re.M)
+    assert guard and gate.index("if validate_test_targets; then") < gate.index('check "pytest suite passes"')
+    # Exercise the real preflight without starting a database or a nested test run.
+    checked = _run_bash(
+        "set -euo pipefail\n" + guard.group() + "\n"
+        "export TEST_DATABASE_URL=postgresql://stub:stub%40pass@localhost:5432/tipbot_test\n"
+        "export TEST_ADMIN_DATABASE_URL=postgresql://stub:stub%40pass@localhost:5432/postgres\n"
+        "validate_test_targets\n"
+        "if TEST_DATABASE_URL=postgresql://localhost/tippy validate_test_targets; then exit 11; fi\n"
+        "if TEST_ADMIN_DATABASE_URL=postgresql://elsewhere/postgres validate_test_targets; then exit 12; fi\n"
+    )
+    assert checked.returncode == 0, checked.stdout + checked.stderr
 

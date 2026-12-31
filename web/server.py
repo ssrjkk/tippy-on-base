@@ -38,7 +38,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from bot import base, config, fees, i18n
 from bot import qr as qrlib
-from bot.base import hot_balance, hot_wallet, vault_balance
+from bot.base import balance_micro, hot_balance, hot_wallet, vault_balance
 from bot.commands_catalog import BOT_COMMAND_SPECS
 from bot.ledger import IdempotencyDuplicate, lmsr_buy_shares, lmsr_cost, lmsr_prices
 from bot.ledger import async_ledger as ledger
@@ -377,25 +377,22 @@ def _require_admin(request: Request) -> None:
     if not admin_id or session_id != admin_id:
         raise HTTPException(status_code=403, detail='admin only')
 
-async def _safe_hot_balance() -> float | None:
+async def _safe_hot_balance() -> int | None:
     try:
-        from decimal import ROUND_HALF_UP, Decimal
-        raw = await hot_balance()
-        return float(Decimal(str(raw)).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP))
+        return balance_micro(await hot_balance())
     except Exception:
         log.warning("hot_balance() RPC failed", exc_info=True)
         return None
 
-async def _safe_vault_balance() -> float | None:
+
+async def _safe_vault_balance() -> int | None:
     try:
-        from decimal import ROUND_HALF_UP, Decimal
         bal = await vault_balance()
-        if bal is None:
-            return None
-        return float(Decimal(str(bal)).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP))
+        return None if bal is None else balance_micro(bal)
     except Exception:
         log.warning("vault_balance() RPC failed", exc_info=True)
         return None
+
 
 @app.get('/api/stats', tags=['stats'])
 async def api_stats() -> dict:
@@ -921,12 +918,12 @@ async def api_x402_paywall(request: Request) -> Response:
 async def api_solvency() -> dict:
     """Transparency: every claim on the treasury, against what is really held.
 
-    `liabilities_usdc` is `total_liabilities()` — six categories: user balances,
-    open market escrow, open bet pools, community treasuries, unswept x402 credit
-    and unclaimed pending deposits. `pending_deposits_usdc` is one of the six,
-    printed separately, not a seventh thing to add. Reserves come from the
-    TipBotVault contract when it is deployed (on-chain, readable by anyone);
-    otherwise from the hot wallet.
+    `liabilities_usdc` covers seven categories including user balances, open
+    market escrow, open bet pools, community treasuries, unclaimed creator dividends,
+    unclaimed deposits and unsettled withdrawals with refundable fees.
+    `pending_deposits_usdc` is already included in this total. Reserves come
+    from the TipBotVault contract when deployed and from the hot wallet
+    otherwise.
 
     One number gets one name: the payload used to carry the same figure as
     `owed_usdc` as well, and nothing but a test read that second key.
@@ -934,30 +931,31 @@ async def api_solvency() -> dict:
     the address covers, stated at the one decimal the painted face owes, so the
     page paints what the API says instead of dividing and rounding again.
     """
-    from decimal import ROUND_HALF_UP, Decimal
+    from decimal import Decimal
 
     liabilities = await ledger.total_liabilities()
     pending = await ledger.pending_deposit_total()
-    owed = _usdc(liabilities)
-    bal = await _safe_hot_balance()
-    vault_bal = await _safe_vault_balance()
+    hot = await _safe_hot_balance()
+    vault = await _safe_vault_balance()
     vault_addr = config.VAULT_ADDRESS
-    reserves = vault_bal if vault_addr else bal
+    reserves = vault if vault_addr else hot
     if reserves is not None:
-        reserve_diff = float((Decimal(str(reserves)) - Decimal(str(owed))).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP))
-        solvent = Decimal(str(reserves)) >= Decimal(str(owed))
-        # The ring's number, published as the face it is painted at: the page
-        # used to divide and multiply here and let `toLocaleString` decide the
-        # decimal a second time, so the arc and the label were two claims about
-        # one fraction, rounded by two rules. A clamped ratio has no business
-        # above 100 — an over-covered treasury still reads as fully covered.
-        owed_d, held_d = Decimal(str(owed)), Decimal(str(reserves))
-        coverage_pct = 100.0 if owed_d <= 0 else as_pct(min(max(held_d / owed_d, Decimal(0)), Decimal(1)))
+        reserve_diff = _usdc(reserves - liabilities)
+        solvent = reserves >= liabilities
+        # Do not round a shortfall up to full coverage.
+        coverage_pct = 100.0 if solvent else min(99.9, as_pct(Decimal(reserves) / liabilities))
     else:
         reserve_diff = None
         solvent = None
         coverage_pct = None
-    return {'hot_wallet': str(hot_wallet()), 'vault_address': vault_addr, 'vault_balance_usdc': vault_bal, 'reserves_source': 'vault' if vault_addr else 'hot_wallet', 'hot_wallet_balance_usdc': bal, 'liabilities_usdc': owed, 'pending_deposits_usdc': _usdc(pending), 'reserve_usdc': reserve_diff, 'solvent': solvent, 'coverage_pct': coverage_pct}
+    return {
+        'hot_wallet': str(hot_wallet()), 'vault_address': vault_addr,
+        'vault_balance_usdc': None if vault is None else _usdc(vault),
+        'reserves_source': 'vault' if vault_addr else 'hot_wallet',
+        'hot_wallet_balance_usdc': None if hot is None else _usdc(hot),
+        'liabilities_usdc': _usdc(liabilities), 'pending_deposits_usdc': _usdc(pending),
+        'reserve_usdc': reserve_diff, 'solvent': solvent, 'coverage_pct': coverage_pct,
+    }
 
 @app.get('/qr', tags=['treasury'])
 async def api_qr(data: str, size: int=220) -> Response:
@@ -1031,7 +1029,8 @@ async def api_ask(body: AskRequest, request: Request) -> dict:
 
 @app.get('/api/wallet', tags=['treasury'])
 async def api_wallet() -> dict:
-    return {'address': str(hot_wallet()), 'balance_usdc': await _safe_hot_balance()}
+    hot = await _safe_hot_balance()
+    return {'address': str(hot_wallet()), 'balance_usdc': None if hot is None else _usdc(hot)}
 
 def chain_label() -> str:
     """Name of the chain the bot signs on, for anything user-facing."""

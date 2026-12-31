@@ -23,6 +23,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from bot import base, config, i18n
+from bot.chain.network import withdrawal_address_error
 from bot.ledger import IdempotencyDuplicate, blocked_destination
 from bot.ledger import async_ledger as ledger
 from bot.pct import as_pct, share
@@ -485,6 +486,7 @@ _ADDR_RE = re.compile(r'^0x[a-fA-F0-9]{40}$')
 # Refusal copy keyed by the reason blocked_destination() / reserve_withdraw()
 # actually returned — the same taxonomy the Telegram handler shows.
 _WD_BLOCK_MSG = {
+    'usdc': 'api_wd_contract',
     'zero': 'api_wd_zero',
     'hot_wallet': 'api_wd_bot_wallet',
     'vault': 'api_wd_vault',
@@ -492,6 +494,14 @@ _WD_BLOCK_MSG = {
 }
 
 _WD_REFUSAL = {'cap': 'api_wd_cap', 'blocked': 'api_wd_refused', 'balance': 'api_insufficient'}
+
+
+async def _require_withdraw_wallet(request: Request, address: str) -> None:
+    error = await withdrawal_address_error(address)
+    if error == 'contract':
+        raise refuse(request, 400, 'api_wd_contract')
+    if error:
+        raise refuse(request, 503, 'withdraw_check_unavailable')
 
 
 def _exact(micro: int) -> str:
@@ -541,9 +551,7 @@ async def mini_withdraw(body: WithdrawStageBody, request: Request) -> dict:
     if await ledger.withdrawals_today(tg_id) >= config.MAX_WITHDRAWS_PER_DAY:
         raise refuse(request, 400, 'api_wd_daily_limit', limit=config.MAX_WITHDRAWS_PER_DAY)
     _throttle(request, tg_id, 'withdraw')
-    from bot.chain.network import is_contract
-    if await is_contract(addr):
-        raise refuse(request, 400, 'api_wd_contract')
+    await _require_withdraw_wallet(request, addr)
     fee_micro = base.withdraw_fee(micro)
     total_micro = micro + fee_micro
     bal = Decimal(await ledger.balance(tg_id))
@@ -571,21 +579,28 @@ async def mini_withdraw_confirm(body: WithdrawConfirmBody, request: Request) -> 
     staged token, so a replayed request can never reserve a second payout."""
     tg_id = await _user(request)
     staged = await ledger.take_withdraw(tg_id, body.token)
-    if staged is None:
-        raise refuse(request, 410, 'api_wd_expired')
-    if not body.confirm:
-        return {'ok': False, 'cancelled': True,
-                'new_balance': float(await ledger.balance(tg_id))}
-    amount_micro = int(staged['amount_micro'])
-    fee_micro = int(staged['fee_micro'])
-    to_address = staged['to_address']
-    # AML persists its own flags; the notify path is the bot's, so log here.
-    warnings = await ledger.check_aml_withdraw(tg_id, amount_micro, to_address)
-    if warnings:
-        log.warning('AML flags on Mini App withdrawal for %s: %s', tg_id, warnings)
-    wd_id, reason = await ledger.reserve_withdraw(tg_id, to_address, amount_micro, fee_micro)
-    if wd_id is None:
-        raise refuse(request, 400, _WD_REFUSAL.get(reason, 'api_error_generic'))
+    # After take_withdraw, a refusal retires this user's prompt. A rate
+    # limit or transport error before the handler carries no such verdict.
+    try:
+        if staged is None:
+            raise refuse(request, 410, 'api_wd_expired')
+        if not body.confirm:
+            return {'ok': False, 'cancelled': True,
+                    'new_balance': float(await ledger.balance(tg_id))}
+        amount_micro = int(staged['amount_micro'])
+        fee_micro = int(staged['fee_micro'])
+        to_address = staged['to_address']
+        await _require_withdraw_wallet(request, to_address)
+        # AML persists its own flags; the notify path is the bot's, so log here.
+        warnings = await ledger.check_aml_withdraw(tg_id, amount_micro, to_address)
+        if warnings:
+            log.warning('AML flags on Mini App withdrawal for %s: %s', tg_id, warnings)
+        wd_id, reason = await ledger.reserve_withdraw(tg_id, to_address, amount_micro, fee_micro)
+        if wd_id is None:
+            raise refuse(request, 400, _WD_REFUSAL.get(reason, 'api_error_generic'))
+    except HTTPException as exc:
+        exc.headers = {**(exc.headers or {}), 'X-Withdrawal-Confirmation': 'closed'}
+        raise
     return {
         'ok': True,
         'queued': True,

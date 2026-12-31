@@ -3,7 +3,7 @@
 Each scenario drives the actual handlers, ledger, base (RPC) layer, main.py
 watcher tasks and the FastAPI dashboard end to end. Only the external network
 is mocked (Telegram transport, Base RPC); real crypto (signing, ABI decoding),
-SQLite, fee math and conservation invariants are exercised for real.
+PostgreSQL, fee math and conservation invariants are exercised for real.
 """
 
 import asyncio
@@ -18,6 +18,7 @@ from aiogram.types import ReactionTypeEmoji
 from conftest import close_bet
 from eth_account import Account
 from eth_account.messages import encode_defunct
+from eth_account.typed_transactions import TypedTransaction
 from fastapi.testclient import TestClient
 from hexbytes import HexBytes
 from web3 import Web3
@@ -220,7 +221,8 @@ def _transfer_log(sender, receiver, value_micro, tx_hash, block=1000):
         "blockNumber": block,
         "logIndex": 0,
         "transactionIndex": 0,
-        "blockHash": HexBytes(b"\x00" * 32),
+        # A transaction mined again at a new height has a different block hash.
+        "blockHash": HexBytes(block.to_bytes(32, "big")),
     }
 
 
@@ -233,11 +235,13 @@ def install_rpc(monkeypatch, logs=(), block=1000, receipts=None, transactions=No
         state["calls"] += 1
         if state["calls"] <= fail_first:
             raise ConnectionError("rpc down")
-        return list(logs)
+        return [log for log in logs if q["fromBlock"] <= log["blockNumber"] <= q["toBlock"]]
 
     class FakeTransfer:
         def build_transaction(self, kwargs):
-            return {**kwargs, "data": b"x", "gas": 60000, "chainId": 8453}
+            token = Web3().eth.contract(address=base.USDC, abi=config.ERC20_ABI)
+            data = token.encode_abi("transfer", args=[captured["to"], captured["amount"]])
+            return {**kwargs, "to": base.USDC, "value": 0, "data": data, "gas": 60000}
 
     class FakeFunctions:
         def transfer(self, to, amount):
@@ -246,23 +250,35 @@ def install_rpc(monkeypatch, logs=(), block=1000, receipts=None, transactions=No
 
     def send_raw(raw):
         state["sent_raw"].append(raw)
-        return b"\x01" * 32
+        return Web3.keccak(raw)
+
+    def get_block(height):
+        if height == "latest":
+            return {"baseFeePerGas": 1_000_000_000}
+        return {
+            "number": height, "hash": height.to_bytes(32, "big"),
+            "transactions": [HexBytes(h) for h in (receipts or {})],
+        }
 
     eth = types.SimpleNamespace(
         account=base.w3.eth.account,
         block_number=block,
-        chain_id=8453,
+        chain_id=config.EXPECTED_CHAIN_ID,
+        estimate_gas=lambda tx: 65000,
         get_logs=get_logs,
+        get_code=lambda address: b"",
         get_transaction_receipt=lambda h: (receipts or {}).get(h),
         get_transaction=lambda h: (transactions or {}).get(h),
         get_transaction_count=lambda a, p: tx_count,
-        get_block=lambda x: {"baseFeePerGas": 1_000_000_000},
+        get_block=get_block,
         send_raw_transaction=send_raw,
     )
     monkeypatch.setattr(base, "w3", types.SimpleNamespace(eth=eth, to_wei=_to_wei))
     # Never fall through to the live BASE_RPC_FALLBACK_URLS in tests —
     # the fake w3 above (incl. its fail_first outage window) is authoritative.
     monkeypatch.setattr(base, "_RPC_FALLBACKS", [])
+    monkeypatch.setattr(base.core, "w3", base.w3)
+    monkeypatch.setattr(base.core, "_w3_providers", [base.w3])
     monkeypatch.setattr(
         base,
         "usdc",
@@ -306,13 +322,20 @@ def conservation(ledger):
     """Return what must equal total deposits: balances + sent withdrawals + fees.
     Refunded withdrawals are excluded (the money was debited AND returned)."""
     liabilities = ledger.total_liabilities()
-    rows = ledger._conn.execute(
-        "SELECT kind, SUM(amount) AS s FROM tx_log "
-        "WHERE kind IN ('withdraw', 'fee') AND COALESCE(status, '') != 'refunded' "
-        "GROUP BY kind"
-    ).fetchall()
-    by_kind = {r["kind"]: int(r["s"]) for r in rows}
-    return liabilities + by_kind.get("withdraw", 0) + by_kind.get("fee", 0)
+    settled = ledger._conn.execute(
+        "SELECT COALESCE(SUM(w.amount + COALESCE(f.amount, 0)), 0) AS paid "
+        "FROM tx_log w LEFT JOIN tx_log f ON f.kind='fee' AND f.note='withdraw_id=' || w.id::text "
+        "WHERE w.kind='withdraw' AND w.status='done'"
+    ).fetchone()
+    return liabilities + int(settled["paid"])
+
+
+def _direct_receipt(tx_hash, recipient, amount, status=1):
+    return {
+        "transactionHash": HexBytes(tx_hash), "from": base.HOT_WALLET, "to": base.USDC,
+        "blockNumber": 900, "blockHash": (900).to_bytes(32, "big"), "transactionIndex": 0,
+        "status": status, "logs": [_transfer_log(base.HOT_WALLET, recipient, amount, tx_hash, 900)] if status else [],
+    }
 
 
 def start(bot, tg_id, username, args=None):
@@ -322,6 +345,141 @@ def start(bot, tg_id, username, args=None):
 
 
 # ---------- scenario 1: full user journey ----------
+
+
+def test_e2e_deposit_reorg_after_downtime(e2e, monkeypatch):
+    """Only the surviving Transfer is spendable, even via an early /claim."""
+    monkeypatch.setattr(config, "DEPOSIT_CONFIRM_BLOCKS", 10)
+    gone, kept = ("0x" + h * 32 for h in ("12", "13"))
+    logs = [_transfer_log(ACC.address, base.HOT_WALLET, 5 * USDC, tx, block=495)
+            for tx in (gone, kept)]
+    install_rpc(monkeypatch, logs=logs, block=500)
+    assert run(base.poll_deposits()) == []
+    assert e2e.pending_deposit_exists(gone)
+    assert e2e.pending_deposit_exists(kept)
+    # A wallet gets linked while the scanner is offline. Neither transfer
+    # has been re-observed yet, even though the RPC now reports a later head.
+    bot = Bot()
+    base.w3.eth.block_number = 850
+    run(cmd_link(Message(f"/link {ACC.address}", from_id=ALICE, bot=bot)))
+    nonce = e2e.get_link_nonce(ALICE)["nonce"]
+    sig = ACC.sign_message(encode_defunct(text=f"Tippy: link {ALICE}:{nonce}")).signature.hex()
+    run(cmd_confirm(Message(f"/confirm 0x{sig}", from_id=ALICE, bot=bot)))
+    assert e2e.linked_address(ALICE) == ACC.address
+    run(cmd_claim(Message(f"/claim {gone}", from_id=ALICE, bot=bot)))
+    assert e2e.balance(ALICE) == 0
+    # The first log disappeared. The second was mined at a new height.
+    logs[:] = [_transfer_log(ACC.address, base.HOT_WALLET, 5 * USDC, kept, block=498)]
+    # An incomplete response for an unchanged block must keep the liability.
+    base.w3.eth.get_block = lambda n: {"number": n, "hash": n.to_bytes(32, "big")}
+    with pytest.raises(RuntimeError, match="unchanged block"):
+        run(base.poll_deposits())
+    assert e2e.last_block() == 500 and e2e.pending_deposit_total() == 10 * USDC
+    # A healthy header for the replacement block is required even when an
+    # orphaned deposit in the same chunk is independently confirmed missing.
+    base.w3.eth.get_block = lambda n: {"number": n, "hash": b"\x99" * 32}
+    with pytest.raises(RuntimeError, match="no longer canonical"):
+        run(base.poll_deposits())
+    assert e2e.last_block() == 500 and e2e.pending_deposit_total() == 10 * USDC
+    base.w3.eth.get_block = lambda n: {"number": n, "hash": b"\x99" * 32 if n == 495 else n.to_bytes(32, "big")}
+    assert run(base.poll_deposits()) == [{"tg_id": ALICE, "amount_micro": 5 * USDC, "tx_hash": kept}]
+    assert e2e.claim(ALICE, gone, maturity_block=840)[3] == "not_mature"
+    assert e2e.balance(ALICE) == 5
+    assert e2e.total_liabilities() == 5 * USDC and e2e.pending_deposit_total() == 0
+    # A deep backfill cannot replay a deposit after its temporary row expired.
+    e2e._conn.execute("UPDATE pending_deposits SET created_at = 1 WHERE claimed = 1")
+    e2e._conn.commit()
+    assert e2e.prune_housekeeping(3600, 3600)["pending_deposits"] == 1
+    e2e.set_last_block(489)
+    assert run(base.poll_deposits()) == []
+    assert e2e.balance(ALICE) == 5
+
+
+def test_e2e_rewind_quarantines_verified_deposit_across_restart(e2e, monkeypatch):
+    monkeypatch.setattr(config, "DEPOSIT_CONFIRM_BLOCKS", 10)
+    tx = "0x" + "84" * 32
+    logs = [_transfer_log(ACC.address, base.HOT_WALLET, USDC, tx, block=490)]
+    install_rpc(monkeypatch, logs=logs, block=500)
+    assert run(base.poll_deposits()) == []
+    assert e2e.pending_matured(490)
+    base.w3.eth.block_number = 489
+    assert run(base.deposit_cutoff()) == 479  # /claim observed the rollback first
+    assert e2e.last_block() == 489
+    logs.clear()
+    base.w3.eth.block_number = 600
+    nonce = e2e.new_link_nonce(ALICE, ACC.address)
+    assert e2e.confirm_link(ALICE, ACC.address, nonce)
+    assert e2e.claim_for_sender(ALICE, ACC.address, maturity_block=590) == []
+    assert e2e.claim(ALICE, tx, maturity_block=590)[3] == "not_mature"
+    base.w3.eth.get_block = lambda n: {"number": n, "hash": b"\x77" * 32 if n == 490 else n.to_bytes(32, "big")}
+    assert run(base.poll_deposits()) == [] and e2e.total_liabilities() == 0
+    logs.append(_transfer_log(ACC.address, base.HOT_WALLET, USDC, tx, block=602))
+    base.w3.eth.block_number = 612
+    assert run(base.poll_deposits()) == [{"tg_id": ALICE, "amount_micro": USDC, "tx_hash": tx}]
+    assert e2e.balance(ALICE) == 1 and e2e.total_liabilities() == USDC
+
+
+def test_e2e_multiple_incoming_transfers_per_transaction(e2e, monkeypatch):
+    monkeypatch.setattr(config, "DEPOSIT_CONFIRM_BLOCKS", 10)
+    first, mixed = ("0x" + h * 32 for h in ("81", "82"))
+    a = _transfer_log(ACC.address, base.HOT_WALLET, 2 * USDC, first, block=490)
+    b = _transfer_log(ACC.address, base.HOT_WALLET, 3 * USDC, first, block=490)
+    b["logIndex"] = 1
+    c = _transfer_log(ACC.address, base.HOT_WALLET, USDC, mixed, block=491)
+    d = _transfer_log(ACC2.address, base.HOT_WALLET, 2 * USDC, mixed, block=491)
+    d["logIndex"] = 1
+    install_rpc(monkeypatch, logs=[a, a, b, c, d], block=550)
+    nonce = e2e.new_link_nonce(ALICE, ACC.address)
+    assert e2e.confirm_link(ALICE, ACC.address, nonce)
+    assert run(base.poll_deposits()) == [{"tg_id": ALICE, "amount_micro": 5 * USDC, "tx_hash": first}]
+    assert e2e.claim(ALICE, mixed, maturity_block=540)[3] == "not_mature"
+    assert e2e.balance(ALICE) == 5 and e2e.pending_deposit_total() == 3 * USDC
+    assert e2e.total_liabilities() == 8 * USDC
+    # A partial response at maturity must not turn a multi-sender hold into
+    # a single-sender credit or shrink the amount owed in an unchanged block.
+    later = "0x" + "83" * 32
+    logs = [_transfer_log(ACC.address, base.HOT_WALLET, USDC, later, block=549),
+            _transfer_log(ACC2.address, base.HOT_WALLET, 2 * USDC, later, block=549)]
+    logs[1]["logIndex"] = 1
+    install_rpc(monkeypatch, logs=logs, block=551)
+    assert run(base.poll_deposits()) == []
+    base.w3.eth.block_number = 570
+    withheld = logs.pop()
+    with pytest.raises(RuntimeError, match="Inconsistent deposit evidence"):
+        run(base.poll_deposits())
+    assert e2e.last_block() == 551 and e2e.pending_deposit_total() == 6 * USDC
+    assert e2e.claim(ALICE, later, maturity_block=560)[3] == "not_mature"
+    logs.append(withheld)
+    assert run(base.poll_deposits()) == [] and e2e.last_block() == 570
+    assert e2e.balance(ALICE) == 5 and e2e.total_liabilities() == 11 * USDC
+    with pytest.raises(ValueError, match="Conflicting Transfer"):
+        base._decode_deposits([a, {**b, "logIndex": 0}], 490, 490)
+
+
+def test_e2e_incomplete_deposit_scan_preserves_checkpoint(e2e, monkeypatch):
+    tx = "0x" + "21" * 32
+    event = _transfer_log(ACC.address, base.HOT_WALLET, USDC, tx, block=240)
+    logs = []
+    install_rpc(monkeypatch, logs=logs, block=300)
+    e2e.set_last_block(200)
+    for change in ({"removed": True}, {"address": ACC2.address}, {"transactionHash": b""},
+                   {"data": "0x"}, {"topics": event["topics"][:2]}):
+        logs[:] = [event, {**event, **change}]
+        with pytest.raises(RuntimeError, match="Invalid USDC Transfer"):
+            run(base.poll_deposits())
+        assert e2e.last_block() == 200
+        assert not e2e.pending_deposit_exists(tx)
+    for block in (None, 0, 301):
+        with pytest.raises(ValueError, match="Invalid USDC Transfer"):
+            base._decode_deposits([{**event, "blockNumber": block}], 191, 300)
+    logs[:] = [{**event, "blockHash": b"s" * 32}]
+    with pytest.raises(RuntimeError, match="no longer canonical"):
+        run(base.poll_deposits())
+    assert e2e.last_block() == 200 and not e2e.pending_deposit_exists(tx)
+    logs[:] = [event]
+    e2e.set_create2_proxy(ALICE, ACC.address)
+    assert run(base.poll_deposits()) == [{"tg_id": ALICE, "amount_micro": USDC, "tx_hash": tx}]
+    assert e2e.last_block() == 300
 
 
 def test_e2e_user_journey_deposit_tip_withdraw(e2e, monkeypatch):
@@ -352,15 +510,19 @@ def test_e2e_user_journey_deposit_tip_withdraw(e2e, monkeypatch):
 
     # a real USDC transfer arrives; the sweep credits it and the watcher DMs
     tx1 = "0x" + "aa" * 32
-    logs1 = [_transfer_log(ACC.address, str(base.hot_wallet()), 100 * USDC, tx1)]
+    logs1 = [_transfer_log(ACC.address, str(base.hot_wallet()), 100 * USDC, tx1, block=1490)]
     _, captured = install_rpc(monkeypatch, logs=logs1, block=1500)
     credited = asyncio.run(base.poll_deposits())
     assert credited == [{"tg_id": ALICE, "amount_micro": 100 * USDC, "tx_hash": tx1}]
     assert e2e.balance(ALICE) == Decimal("100.000000")
 
+    e2e.set_last_block(1489)
+    base.w3.eth.block_number += 1
+    assert run(base.poll_deposits()) == []  # replayed Transfer, still one credit
+    assert e2e.balance(ALICE) == Decimal("100")
     # a second deposit arrives; the deposit_watcher task must DM the user
     tx2 = "0x" + "ab" * 32
-    logs2 = [_transfer_log(ACC.address, str(base.hot_wallet()), 10 * USDC, tx2)]
+    logs2 = [_transfer_log(ACC.address, str(base.hot_wallet()), 10 * USDC, tx2, block=1500)]
     _, captured2 = install_rpc(monkeypatch, logs=logs2, block=1510)
     monkeypatch.setattr(botmain, "bot", bot)
     monkeypatch.setattr(config, "POLL_SECONDS", 0.01)
@@ -371,8 +533,9 @@ def test_e2e_user_journey_deposit_tip_withdraw(e2e, monkeypatch):
 
     # deposit notifications muted in /settings: watcher stays silent
     tx3 = "0x" + "ac" * 32
-    logs3 = [_transfer_log(ACC.address, str(base.hot_wallet()), 5 * USDC, tx3)]
-    _, captured3 = install_rpc(monkeypatch, logs=logs3, block=1520)
+    logs3 = [_transfer_log(ACC.address, str(base.hot_wallet()), 5 * USDC, tx3, block=1510)]
+    receipts = {}
+    state, captured3 = install_rpc(monkeypatch, logs=logs3, block=1520, receipts=receipts)
     asyncio.run(botmain.ledger.set_setting(ALICE, "notify_deposits", False))
     bot.sent.clear()
 
@@ -417,6 +580,7 @@ def test_e2e_user_journey_deposit_tip_withdraw(e2e, monkeypatch):
     assert e2e.withdrawals_today(ALICE) == 1
     q = e2e.withdraw_queue()
     assert len(q) == 1 and q[0]["status"] == "queued"
+    assert e2e.total_liabilities() == 115 * USDC
     assert e2e.pending_withdraws() == []  # queued rows aren't pending
 
     # flush the batch (direct fallback since VAULT_ADDRESS is unset in tests)
@@ -424,7 +588,7 @@ def test_e2e_user_journey_deposit_tip_withdraw(e2e, monkeypatch):
     report = run(base.flush_withdraw_batch())
     assert report["mode"] == "direct" and report["flushed"] == 1
     assert captured3["to"] == to_addr and captured3["amount"] == 10 * USDC
-    # fee was recorded and the withdraw row is 'done'
+    # A successful broadcast is still pending until the receipt arrives.
     fees = e2e._conn.execute(
         "SELECT amount FROM tx_log WHERE kind='fee' AND tg_id=%s ORDER BY id DESC LIMIT 1",
         (ALICE,),
@@ -433,10 +597,72 @@ def test_e2e_user_journey_deposit_tip_withdraw(e2e, monkeypatch):
     wd = e2e._conn.execute(
         "SELECT status, tx_hash FROM tx_log WHERE kind='withdraw' AND tg_id=%s", (ALICE,)
     ).fetchone()
-    assert wd["status"] == "done" and wd["tx_hash"].startswith("0x01")
-    # nothing left pending for the withdraw watcher
-    asyncio.run(base.check_pending_withdraws())
+    assert wd["status"] == "pending"
+    assert wd["tx_hash"] == Web3.to_hex(Web3.keccak(state["sent_raw"][0]))
+    receipts[wd["tx_hash"]] = {}  # no status yet, neither success nor failure
+    run(base.check_pending_withdraws())
+    assert len(e2e.pending_withdraws()) == 1
+    for bad in ("wrong amount", "wrong sender", "removed", "wrong token", "wrong block", "wrong log block"):
+        receipt = _direct_receipt(wd["tx_hash"], to_addr, 10 * USDC)
+        if bad == "wrong amount":
+            receipt["logs"][0]["data"] = "0x" + "00" * 32
+        elif bad == "wrong sender":
+            receipt["from"] = ACC.address
+            receipt["logs"][0] = _transfer_log(ACC.address, to_addr, 10 * USDC, wd["tx_hash"], 900)
+        elif bad == "wrong block":
+            receipt["blockHash"] = b"s" * 32
+            receipt["logs"][0]["blockHash"] = b"s" * 32
+        elif bad == "wrong log block":
+            receipt["logs"][0]["blockHash"] = b"s" * 32
+        elif bad == "removed":
+            receipt["logs"][0]["removed"] = True
+        else:
+            receipt["logs"][0]["address"] = ACC.address
+        receipts[wd["tx_hash"]] = receipt
+        run(base.check_pending_withdraws())
+        assert len(e2e.pending_withdraws()) == 1, bad
+    receipts[wd["tx_hash"]] = _direct_receipt(wd["tx_hash"], to_addr, 10 * USDC)
+    run(base.check_pending_withdraws())
     assert e2e.pending_withdraws() == []
+    assert e2e.balance(ALICE) == Decimal("99.90")
+
+    # The recipient can withdraw their tip. A reverted transfer must restore
+    # both principal and fee exactly once, even after a duplicate confirmation.
+    monkeypatch.setattr(config, "BASE_BUILDER_CODE", "bc_test")
+    for nonce, status in [(8, 0), (9, 1)]:
+        receipts = {}
+        state, _ = install_rpc(monkeypatch, receipts=receipts, tx_count=nonce)
+        request = Message(f"/withdraw {ACC.address} 4", from_id=BOB, username="bob", bot=bot, message_id=nonce)
+        run(cmd_withdraw(request))
+        confirm_withdraw(request)
+        confirm_withdraw(request)
+        assert len(e2e.withdraw_queue()) == 1
+        assert e2e.balance(BOB) == Decimal("0.96")
+        assert run(base.flush_withdraw_batch())["flushed"] == 1
+        assert run(base.flush_withdraw_batch())["flushed"] == 0
+        raw, = state["sent_raw"]
+        tx = TypedTransaction.from_bytes(HexBytes(raw)).as_dict()
+        assert tx["chainId"] == config.EXPECTED_CHAIN_ID
+        assert Web3.to_checksum_address(tx["to"]) == base.USDC
+        assert Account.recover_transaction(raw) == base.hot_wallet()
+        token = Web3().eth.contract(address=base.USDC, abi=config.ERC20_ABI)
+        transfer = token.encode_abi("transfer", args=[ACC.address, 4 * USDC])
+        suffix = b"bc_test" + bytes([7, 0]) + bytes.fromhex("8021" * 8)
+        assert tx["data"] == HexBytes(transfer) + suffix
+        pending, = e2e.pending_withdraws()
+        assert conservation(e2e) == 115 * USDC
+        tx_hash = Web3.to_hex(Web3.keccak(raw))
+        assert pending["tx_hash"] == tx_hash
+        receipts[tx_hash] = _direct_receipt(tx_hash, ACC.address, 4 * USDC, status)
+        run(base.check_pending_withdraws())
+        run(base.check_pending_withdraws())
+        assert not e2e.pending_withdraws()
+        assert e2e.balance(BOB) == (Decimal("0.96") if status else Decimal("5"))
+        if status == 0:
+            e2e.mark_withdraw_done(pending["id"], tx_hash)  # stale worker
+        row = e2e._conn.execute("SELECT status FROM tx_log WHERE id=%s", (pending["id"],)).fetchone()
+        assert row["status"] == ("done" if status else "refunded")
+        assert conservation(e2e) == 115 * USDC
 
     # conservation: balances + sent withdrawals + fees == deposits
     assert conservation(e2e) == 115 * USDC
@@ -820,7 +1046,7 @@ def test_e2e_wallet_security(e2e, monkeypatch):
 
     # foreign deposit cannot be claimed by a non-owner
     tx = "0x" + "bb" * 32
-    e2e.record_pending(tx, ACC2.address, 5 * USDC)
+    e2e.record_pending(tx, ACC2.address, 5 * USDC, block=100, cutoff=490)
     m = Message(f"/claim {tx}", from_id=BOB, bot=bot)
     run(cmd_claim(m))
     assert "только владелец" in m.answers[0][0]
@@ -865,7 +1091,7 @@ def test_e2e_wallet_security(e2e, monkeypatch):
 
     # linking auto-claims pending deposits from that address
     tx2 = "0x" + "cc" * 32
-    e2e.record_pending(tx2, ACC2.address, 7 * USDC)
+    e2e.record_pending(tx2, ACC2.address, 7 * USDC, block=100, cutoff=490)
     m = Message(f"/link {ACC2.address}", from_id=BOB, bot=bot)
     run(cmd_link(m))
     row = e2e.get_link_nonce(BOB)
@@ -888,7 +1114,7 @@ def test_e2e_dashboard_values(e2e, monkeypatch, api):
 
     # deposit 100 (no wallet link -> stays pending), then link to claim
     tx = "0x" + "dd" * 32
-    e2e.record_pending(tx, ACC.address, 100 * USDC)
+    e2e.record_pending(tx, ACC.address, 100 * USDC, block=100, cutoff=490)
     m = Message(f"/link {ACC.address}", from_id=ALICE, bot=bot)
     run(cmd_link(m))
     row = e2e.get_link_nonce(ALICE)
@@ -1057,14 +1283,14 @@ def test_e2e_withdraw_refund_paths(e2e, monkeypatch):
     # 3) receipt status=0 (reverted) -> refund
     tx3 = "0x" + "ff" * 32
     wd_id3 = enqueue_withdraw(e2e, ALICE, to_addr, 5 * USDC, 50_000, tx_hash=tx3, age=10)
-    install_rpc(monkeypatch, block=1500, receipts={tx3: {"status": 0}})
+    install_rpc(monkeypatch, block=1500, receipts={tx3: _direct_receipt(tx3, to_addr, 5 * USDC, 0)})
     asyncio.run(base.check_pending_withdraws())
     assert e2e.balance(ALICE) == Decimal("89.900000")  # step1 pending; step3 reverted->refunded
 
     # 4) receipt status=1 -> done, no refund
     tx4 = "0x" + "11" * 32
     wd_id4 = enqueue_withdraw(e2e, ALICE, to_addr, 5 * USDC, 50_000, tx_hash=tx4, age=10)
-    install_rpc(monkeypatch, block=1500, receipts={tx4: {"status": 1}})
+    install_rpc(monkeypatch, block=1500, receipts={tx4: _direct_receipt(tx4, to_addr, 5 * USDC)})
     asyncio.run(base.check_pending_withdraws())
     assert e2e._conn.execute("SELECT status FROM tx_log WHERE id=%s", (wd_id4,)).fetchone()["status"] == "done"
     assert e2e.balance(ALICE) == Decimal("84.850000")  # 89.9 minus 5.05 debited at creation, no refund
@@ -1284,3 +1510,52 @@ def test_e2e_all_watchers_run_together(e2e, monkeypatch):
     # no double messages: exactly one deposit DM, one deadline DM
     assert sum("Депозит зачислен" in t for t in texts) == 1
     assert sum("достиг дедлайна" in t for t in texts) == 1
+
+def test_e2e_vault_reconciles_each_recipient_after_restart(e2e, monkeypatch):
+    """Two identical payouts can have different outcomes in one successful transaction."""
+    vault = "0x" + "55" * 20
+    tx_hash = "0x" + "0b" * 32
+    monkeypatch.setattr(config, "VAULT_ADDRESS", vault)
+    target = ACC2.address
+    wd_ids = []
+    for uid in (ALICE, BOB, CAROL):
+        fund(e2e, uid, 10)
+        wd_id, reason = e2e.reserve_withdraw(uid, target, 5 * USDC, 50_000)
+        assert not reason
+        wd_ids.append(wd_id)
+    assert set(e2e.claim_withdraw_batch(wd_ids)) == set(wd_ids)
+    e2e.set_withdraw_batch_hash(wd_ids, tx_hash)
+    assert e2e.total_liabilities() == 30 * USDC
+
+    def event(name):
+        return {
+            "address": vault,
+            "topics": [Web3.keccak(text=f"{name}(address,uint256)"), HexBytes(target).rjust(32, b"\0")],
+            "data": (5 * USDC).to_bytes(32, "big"),
+        }
+
+    transfer = _transfer_log(vault, target, 5 * USDC, tx_hash, 900)
+    evidence = {"transactionHash": tx_hash, "blockNumber": 900, "blockHash": (900).to_bytes(32, "big"),
+                "transactionIndex": 0}
+    logs = [transfer, event("Distributed"), event("DistributeSkipped"), transfer, event("Distributed")]
+    logs = [{**entry, **evidence, "logIndex": i} for i, entry in enumerate(logs)]
+    receipt = {**evidence, "from": base.HOT_WALLET, "to": vault, "status": 1, "logs": logs[:-1]}
+    install_rpc(monkeypatch, receipts={tx_hash: receipt})
+    run(base.check_pending_withdraws())
+    assert len(e2e.pending_withdraws()) == 3  # incomplete receipt
+    receipt["logs"] = [*logs]
+    receipt["logs"][3] = logs[0]
+    run(base.check_pending_withdraws())
+    assert len(e2e.pending_withdraws()) == 3  # replayed log index
+    receipt["logs"] = [*logs]
+    receipt["logs"][2] = {**logs[2], "address": ACC.address}
+    run(base.check_pending_withdraws())
+    assert len(e2e.pending_withdraws()) == 3  # wrong emitter
+    receipt["logs"] = logs
+    e2e.mark_withdraw_done(wd_ids[0], tx_hash)  # interrupted sweep
+    run(base.check_pending_withdraws())
+    run(base.check_pending_withdraws())
+    assert not e2e.pending_withdraws()
+    assert e2e.balance(ALICE) == e2e.balance(CAROL) == Decimal("4.95")
+    assert e2e.balance(BOB) == Decimal("10")
+    assert conservation(e2e) == 30 * USDC

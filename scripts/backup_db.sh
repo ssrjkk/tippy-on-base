@@ -18,12 +18,7 @@ if ! pg_path_probe pg_dump; then
     exit 1
 fi
 
-# Use .env only as a fallback; an explicit restore/backup target wins.
-if [ -z "${DATABASE_URL:-}" ] && [ -f "$PROJECT_ROOT/.env" ]; then
-    set -a
-    source "$PROJECT_ROOT/.env"
-    set +a
-fi
+pg_default DATABASE_URL
 
 BACKUP_DIR="${1:-$PROJECT_ROOT/backups}"
 TIMESTAMP=$(date +%Y%m%d_%H%M%S)

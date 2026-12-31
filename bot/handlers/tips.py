@@ -15,10 +15,22 @@ __all__ = ['_notify_tip_received', '_resolve_in_chat', 'cb_tip_pick', 'cmd_rain'
 log = logging.getLogger("tipbot.tips")
 
 
+def _amount_error(amount_micro: int, lang: str) -> str | None:
+    if amount_micro <= 0:
+        return i18n.t(lang, 'rain_need_positive')
+    maximum = common._to_micro(common.config.MAX_TIP_USDC)
+    if amount_micro > maximum:
+        return i18n.t(lang, 'tip_max', n=common._fmt(maximum))
+    return None
+
+
 def amount_kb() -> InlineKeyboardMarkup:
     """Quick amounts, the same set the bet and trade cards use."""
+    amounts = [a for a in common.QUICK_AMOUNTS if Decimal(a) <= common.config.MAX_TIP_USDC]
+    if not amounts:
+        return InlineKeyboardMarkup(inline_keyboard=[])
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text=common.btn_text(f'{a} USDC'), callback_data=f'tip:a:{a}') for a in common.QUICK_AMOUNTS]
+        [InlineKeyboardButton(text=common.btn_text(f'{a} USDC'), callback_data=f'tip:a:{a}') for a in amounts]
     ])
 
 
@@ -54,6 +66,9 @@ async def _send_tip(bot: Bot, lang: str, from_id: int, from_name: str | None,
     message's author is the bot, and a receipt naming the bot as the sender is
     exactly what this would have produced.
     """
+    error = _amount_error(amount_micro, lang)
+    if error:
+        return error
     wait = await common._throttle(from_id, 'tip')
     if wait:
         return wait
@@ -81,6 +96,10 @@ async def cb_tip_pick(cb: types.CallbackQuery) -> None:
         if not common.AMOUNT_RE.match(amount):
             await cb.answer(i18n.t(lang, 'bad_amount'), show_alert=True)
             return
+        error = _amount_error(common._to_micro(Decimal(amount)), lang)
+        if error:
+            await cb.answer(error, show_alert=True)
+            return
         kb = await _recipient_kb(user.id, amount, lang)
         text = i18n.t(lang, 'tip_pick_recipient', amt=amount) if kb else \
             i18n.t(lang, 'tip_pick_recipient_first', amt=amount)
@@ -96,6 +115,9 @@ async def cb_tip_pick(cb: types.CallbackQuery) -> None:
             await cb.answer(i18n.t(lang, 'bad_amount'), show_alert=True)
             return
         to_id = int(to_raw)
+        if not 0 < to_id < 2**63:
+            await cb.answer(i18n.t(lang, 'bad_amount'), show_alert=True)
+            return
         if to_id == user.id:
             await cb.answer(i18n.t(lang, 'tip_self'), show_alert=True)
             return
@@ -160,7 +182,11 @@ async def cmd_tip(message: types.Message) -> None:
     if len(parts) == 1:
         # No amount at all: chips first, recipients next. The old answer was a
         # sentence describing a command nobody types from memory.
-        await message.answer(i18n.t(lang, 'tip_pick_amount'), reply_markup=amount_kb())
+        kb = amount_kb()
+        if kb.inline_keyboard:
+            await message.answer(i18n.t(lang, 'tip_pick_amount'), reply_markup=kb)
+        else:
+            await message.answer(i18n.t(lang, 'tip_need_amount'))
         return
     if common.AMOUNT_RE.match(parts[1]):
         amount = Decimal(parts[1])
@@ -168,13 +194,11 @@ async def cmd_tip(message: types.Message) -> None:
     else:
         await message.answer(i18n.t(lang, 'tip_need_amount'))
         return
-    if amount <= 0:
-        await message.answer(i18n.t(lang, 'rain_need_positive'))
-        return
-    if amount > common.config.MAX_TIP_USDC:
-        await message.answer(i18n.t(lang, 'tip_max', n=f'{common.config.MAX_TIP_USDC:.0f}'))
-        return
     amount_micro = common._to_micro(amount)
+    error = _amount_error(amount_micro, lang)
+    if error:
+        await message.answer(error)
+        return
     if message.reply_to_message and message.reply_to_message.from_user:
         to_id = message.reply_to_message.from_user.id
         to_name = message.reply_to_message.from_user.username

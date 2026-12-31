@@ -56,7 +56,7 @@
   with another project's suite sharing it, 1,012 s alone on the run this wave pinned its counts to,
   and 1,204 s with four read-only audit agents and the live origin sharing the box — which is why
   the CI job carries 30 minutes rather than a 20-minute limit it now overshoots),
-  1568 tests (199 more, marked `production`, run
+  1591 tests (199 more, marked `production`, run
   against the deployed site in `.github/workflows/prod-health-check.yml`). That
   workflow has no skip path: a 503 maintenance card makes every live test fail, and only a
   hand-dispatched `expect_down=true` keeps a run green (tests/test_web.py pins this shape).
@@ -531,7 +531,7 @@
   The graph itself is measured by `test_the_chain_is_one_line_of_revisions_with_one_head`: every
   file in `alembic/versions` declares a `revision` id, no id appears twice, every `down_revision`
   names a revision the tree has, no revision merges or forks, exactly one head exists and nothing
-  is unreachable from it — measured as 18 revisions with head `018`. That law is what the deletion
+  is unreachable from it — measured as 20 revisions with head `020`. That law is what the deletion
   made necessary: with no DDL string behind a failed upgrade, `MultipleHeadDetected` is a boot
   failure in production, and no other gate reads the graph.
   `test_the_chain_creates_no_table_the_runtime_never_reads` pins the dead weight it found —
@@ -1175,12 +1175,9 @@
   from the exposition, and a formatter returning an empty payload. What these laws do not judge is the
   value: a gauge publishing the wrong number under a real name reads clean here, which is why
   `test_metrics_solvent_units` and `test_metrics_insolvent_when_reserves_low` remain the numeric half.
-  And one divergence is now stated in prose instead of silently tolerated: `/metrics` and
-  `/api/solvency` take reserves as the hot wallet or the vault, while `bot/solvency.py` — the program
-  that decides whether the owner is woken — adds the unswept x402 credit and the receive pool, so a
-  delayed sweep can show a short gauge beside a quiet canary. Unifying the three would move a public
-  proof-of-reserves figure, so it is the maintainer's call and is recorded here and in the module
-  docstring rather than taken.
+  The API, watcher and metrics count reserves at the configured treasury only.
+  A booked x402 credit is in the user's balance. It must not increase the total
+  a second time, or count as a reserve on the strength of bookkeeping alone.
 - **A module the runtime imports is a package the image installs, and the two vehicles read different
   files.** The host and CI build a virtualenv from `requirements-dev.txt`; the container is built from
   `Dockerfile`, whose only install line is `pip install -r requirements.txt`. A module the code imports
@@ -1248,11 +1245,12 @@
   it is allowed to skip; what it cannot see is a false claim written inside quotes, stated here
   instead of hidden in an exception list. Both
   gates flip: if a user key ever really does sign, the docs are required to say which model applies.
-- The solvency number is `total_liabilities()` (`bot/ledger/_withdraw.py`) — SIX categories: user
-  balances, open market escrow, open bet pools, community treasuries, unswept x402 credit, unclaimed
-  pending deposits. `/api/solvency` prints `pending_deposits_usdc` as one of them, not as an extra;
+- The solvency number is `total_liabilities()` (`bot/ledger/_withdraw.py`) and covers seven categories including
+  user balances, open market escrow, open bet pools, community treasuries, unclaimed creator dividends,
+  unclaimed deposits and unsettled withdrawals with refundable fees. The total includes
+  `pending_deposits_usdc`. On `/api/solvency` the API also reports this component separately, and
   the landing labels the total «Все обязательства бота». Never call it «balances» — the label is a
-  claim about the formula. Three gates hold that sentence open: the landing must name all six
+  claim about the formula. Three gates hold that sentence open: the landing must name all seven
   categories the SQL sums (`LIABILITY_WORDS` in `tests/test_web.py`), the docstring's count must
   equal the number of terms, and the figure is published under exactly one key — `owed_usdc` was
   removed because a second name for one number is two numbers waiting to disagree. The landing no

@@ -125,11 +125,10 @@ async def test_rpc_down_alerts_blind_canary(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_x402_pool_counts_toward_reserves(monkeypatch):
-    """x402 receive pool backs booked liabilities but sits outside the hot
-    wallet: it must count toward reserves or the canary false-alarms."""
+async def test_x402_pool_is_not_treasury(monkeypatch):
+    """An unconsolidated pool must not mask a treasury shortfall."""
     monkeypatch.setattr(solvency.ledger, "total_liabilities", AsyncMock(return_value=60_000_000))
-    # hot has 50 USDC, pool has 13 USDC -> 63 >= 60 (5% margin), solvent (no alert)
+    # Only the 50 USDC held at the configured treasury counts.
     monkeypatch.setattr(solvency.base, "hot_balance", AsyncMock(return_value=50.0))
     monkeypatch.setattr(
         solvency.base, "receive_pool_balance", AsyncMock(return_value=13.0)
@@ -138,13 +137,12 @@ async def test_x402_pool_counts_toward_reserves(monkeypatch):
     monkeypatch.setattr(solvency.config, "SOLVENCY_ALERT_CHAT_ID", "-100123")
     bot = AsyncMock()
     await solvency._check_solvency(bot)
-    bot.send_message.assert_not_called()
+    assert "INSOLVENCY DETECTED" in bot.send_message.call_args.args[1]
 
 
 @pytest.mark.asyncio
-async def test_x402_unswept_derived_counts_toward_reserves(monkeypatch):
-    """Credited-but-not-yet-swept x402 invoices are a liability AND the funds
-    are still parked in the derived address: count them as reserve."""
+async def test_x402_ledger_entry_is_not_a_reserve(monkeypatch):
+    """The canary must not accept an unswept credit as proof of backing."""
     monkeypatch.setattr(solvency.ledger, "total_liabilities", AsyncMock(return_value=60_000_000))
     monkeypatch.setattr(solvency.base, "hot_balance", AsyncMock(return_value=50.0))
     monkeypatch.setattr(
@@ -154,14 +152,14 @@ async def test_x402_unswept_derived_counts_toward_reserves(monkeypatch):
     monkeypatch.setattr(solvency.config, "SOLVENCY_ALERT_CHAT_ID", "-100123")
     bot = AsyncMock()
     await solvency._check_solvency(bot)
-    bot.send_message.assert_not_called()
+    assert "INSOLVENCY DETECTED" in bot.send_message.call_args.args[1]
 
 
 @pytest.mark.asyncio
 async def test_x402_pool_does_not_mask_real_insolvency(monkeypatch):
-    """Pool addend helps, but genuine insolvency on the hot side still alerts."""
+    """A pool balance has no effect on the reported treasury deficit."""
     monkeypatch.setattr(solvency.ledger, "total_liabilities", AsyncMock(return_value=80_000_000))
-    # hot 55 + pool 15 = 70 < 80 -> insolvent
+    # 55 held vs 80 owed
     monkeypatch.setattr(solvency.base, "hot_balance", AsyncMock(return_value=55.0))
     monkeypatch.setattr(
         solvency.base, "receive_pool_balance", AsyncMock(return_value=15.0)

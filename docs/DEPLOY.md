@@ -1,7 +1,8 @@
 # Деплой Tippy на Base mainnet — пошаговая инструкция
 
-Полный путь: от подготовки аккаунтов до работающего бота + дашборда и
-финального E2E-прогона. Время: ~1 час (без ожидания транзакций).
+Для знакомства с интерфейсом открой [локальное демо](../README.ru.md#локальное-демо).
+Оно работает без ключей и пополнения. Дальше описан запуск сервиса в основной
+сети Base с PostgreSQL, Telegram и Cloudflare Tunnel.
 
 _Проект: by @ssrjkk — github.com/ssrjkk_
 
@@ -32,16 +33,23 @@ _Проект: by @ssrjkk — github.com/ssrjkk_
 
 Запиши URL — он пойдёт в `.env` как `BASE_RPC_URL`.
 
-### 0.3. Hot wallet (кошелёк бота)
+### 0.3. Настройка кошелька
 
-Кошелёк — тот, чей приватный ключ лежит в `.env` в `HOT_WALLET_KEY`. Его публичный
-адрес выводится из ключа, поэтому в этой доке его нет: адрес из доке — это факт про
-чужую машину, а не про твою, и он перестаёт быть правдой в тот момент, когда ключ
-меняют. Получи свой из `.env`:
+Для ручного развёртывания начни с чистого клона. Активируй виртуальное окружение
+Python 3.12 и выполни команды в корне проекта.
 
 ```bash
-python -c "from dotenv import dotenv_values; from eth_account import Account; \
-print(Account.from_key(dotenv_values('.env')['HOT_WALLET_KEY']).address)"
+python -m pip install -r requirements.txt
+umask 077
+test -e .env || cp .env.example .env
+```
+
+В `.env` задай `HOT_WALLET_KEY` отдельного кошелька. Нулевое значение
+из шаблона не подходит. Для существующей установки сохрани действующий
+ключ. Проверь публичный адрес перед пополнением.
+
+```bash
+python -c "from dotenv import dotenv_values; from eth_account import Account; print(Account.from_key(dotenv_values('.env')['HOT_WALLET_KEY']).address)"
 ```
 
 Пополни его с любого кошелька/биржи (Base network!):
@@ -58,14 +66,18 @@ print(Account.from_key(dotenv_values('.env')['HOT_WALLET_KEY']).address)"
 > этого кошелька. Если ETH кончится — выводы будут падать и автоматически
 > рефандиться (это корректно, но неприятно).
 
-### 0.4. Заполни `.env` (уже создан, отредактируй)
+### 0.4. Конфигурация Compose
 
-```
-BOT_TOKEN=        # ← токен из 0.1
-BASE_RPC_URL=     # ← URL из 0.2 (заменить mainnet.base.org)
-HOT_WALLET_KEY=   # уже заполнен — НЕ трогать и НЕ коммитить
-BOT_USERNAME=     # ← username бота без @
-```
+Заполни в `.env` следующие поля.
+
+- `BOT_TOKEN` и `BOT_USERNAME` без знака @ возьми из шага 0.1. В `BASE_RPC_URL` укажи адрес из шага 0.2.
+- Для новой установки задай разные случайные значения `SECRET_KEY`, `WALLET_ENC_KEY`, `METRICS_TOKEN` и `POSTGRES_PASSWORD`. Для каждого подойдёт отдельный результат `python -c "import secrets; print(secrets.token_hex(32))"`. Сохрани их в менеджере паролей.
+- В `DATABASE_URL` замени шаблон пароля тем же значением `POSTGRES_PASSWORD`. Хост `db` доступен только внутри сети Compose. Локальным скриптам нужна строка подключения к доступному им PostgreSQL.
+- Укажи `CLOUDFLARE_TUNNEL_TOKEN` своего туннеля. Настрой его публичный HTTPS-адрес с сервисом `http://app:8000` и задай публичный адрес в `MINI_APP_URL`.
+- В контейнере оставь `WEB_HOST=0.0.0.0`, `WEB_PORT=8000` и пустой `WEBHOOK_URL`. Стандартный запуск использует polling.
+
+Проверь настройки командой `python scripts/validate_env.py`. До старта контейнеров
+выполни `docker compose config --quiet` для проверки обязательных переменных Compose.
 
 Остальные переменные уже с дефолтами: комиссия вывода 1% (`WITHDRAW_FEE_PCT`,
 минимум 1 USDC — `MIN_WITHDRAW_USDC`), комиссия выигрыша 2% (`WIN_FEE_PCT`),
@@ -96,28 +108,30 @@ AI_PROVIDERS=openrouter|https://openrouter.ai/api/v1|OPENROUTER_API_KEY|meta-lla
 рынки и ставки с живыми котировками, список команд) и пишет, что отвечал без
 модели.
 
-Проверка локально (опционально, перед сервером):
+Для полной проверки релиза установи зависимости разработки командой
+`python -m pip install -r requirements-dev.txt`. Подготовь отдельный локальный
+PostgreSQL 16 с ролью `tipbot` и правом создания тестовой базы. По умолчанию
+скрипт использует `localhost:5432` и тестовые логин и пароль `tipbot`.
+Для другого тестового сервера экспортируй в оболочке обе переменные
+`TEST_DATABASE_URL` и `TEST_ADMIN_DATABASE_URL` в формате `postgresql://`.
+Укажи один и тот же сервер и порт, базы `tipbot_test` и `postgres` соответственно.
+**Каждый запуск пересоздаёт `tipbot_test` со всеми её данными.** Дождись
+завершения предыдущего прогона, прежде чем запускать следующий.
+
+Оставь рабочий `DATABASE_URL` в `.env` для проверки конфигурации. Тесты
+и проверка миграций используют отдельные адреса из переменных окружения.
 
 ```bash
-pip install -r requirements.txt
-python -c "from bot import base; print(base.hot_wallet())"   # адрес из HOT_WALLET_KEY
-python -c "from bot import config; print(config.BOT_USERNAME, config.BASE_RPC_URL)"
+bash ./scripts/final_release_check.sh
 ```
 
-Перед тем как нести это на сервер, прогони единый релизный гейт:
-
-```bash
-./scripts/final_release_check.sh   # exit 0 = готов к деплою, exit 1 = есть блокеры
-```
-
-Он собирает в один прогон то, что иначе проверяют по отдельности:
-`validate_env.py`, линт, компиляция `bot web tests`, весь pytest (в очищенном
-окружении и на одноразовой `tipbot_test`, а не на живой базе), `alembic upgrade
-head` на **созданной с нуля** базе (`tippy_gate_<epoch>`, создаётся и удаляется
-тем же шагом), `docker compose config`, наличие `Dockerfile`/доков/CI-воркфлоу
-и `forge build`, если рядом стоит foundry. Блокер — это красный вывод, а не
-«скрипт отработал»: `warn_check` помечает, но не считает блокером то, что не
-мешает запуску — pending-головы миграций, `forge test` и `slither`.
+Скрипт проверяет настройки, линт и компиляцию, запускает тесты без обращений
+к сайту и проверяет `docker compose config --quiet`, Dockerfile, документацию
+и CI. На том же тестовом сервере он создаёт отдельную базу со случайным именем
+`tippy_gate_…`, выполняет `alembic upgrade head` и `alembic current --check-heads`,
+затем удаляет эту базу. При наличии Foundry сборка контрактов обязательна.
+Ошибки `forge test` и `slither` отмечаются предупреждениями. Проверь их даже
+при нулевом коде выхода. Любая ошибка обязательной проверки даёт код 1.
 
 ---
 
@@ -126,9 +140,9 @@ head` на **созданной с нуля** базе (`tippy_gate_<epoch>`, с
 ### 1.1. Минимальные требования
 
 - VPS/VDS с **Ubuntu 22.04/24.04**, 1–2 GB RAM, 10 GB SSD (хватит с запасом).
-- Публичный IP. Бот работает через long-polling — **входящий порт не нужен
-  для Telegram**, только для дашборда.
-- Желательно: домен для дашборда (можно бесплатный subdomain у хостера).
+- Исходящий доступ к Telegram, Base RPC и Cloudflare. Стандартный Compose
+  публикует дашборд через туннель и не открывает порт приложения на хосте.
+- Домен для публичного HTTPS-адреса.
 
 ### 1.1a. Быстрый старт: Cloudflare Pages + VPS
 
@@ -154,33 +168,30 @@ PaaS-платформе с Docker-поддержкой.
 не меняя ничего, и `python -m pytest -q -m "not production"` проверяет сам
 backend на `127.0.0.1:8000`.
 
-### 1.1b. Один удар: `deploy/bootstrap_oracle.sh`
+### 1.1b. Первый запуск через `deploy/bootstrap_oracle.sh`
 
 Скрипт для свежего Ubuntu 22.04/24.04 (Oracle Free Tier, x86_64 или ARM):
 ставит Docker, клонирует репозиторий, готовит `.env`, поднимает стек
 (postgres + app + cloudflared) и сам себя проверяет. Только от root.
 
+Проверь скрипт в локальной копии репозитория на сервере. Для первого запуска
+экспортируй `BOT_TOKEN` и `CLOUDFLARE_TUNNEL_TOKEN` из менеджера секретов.
+В `MINI_APP_URL` укажи HTTPS-адрес своего сервиса без пути `/app`.
+
 ```bash
-sudo BOT_TOKEN=<токен из 0.1> bash -c "curl -fsSL \
-  https://raw.githubusercontent.com/ssrjkk/Tippy-on-base/main/deploy/bootstrap_oracle.sh | bash"
+sudo --preserve-env=BOT_TOKEN,CLOUDFLARE_TUNNEL_TOKEN,MINI_APP_URL bash deploy/bootstrap_oracle.sh
 ```
 
-Что он делает с секретами: `BOT_TOKEN` обязателен (плейсхолдер — `fatal`, стек
-не поднимется), а `HOT_WALLET_KEY`, `WALLET_ENC_KEY` и `SECRET_KEY`
-генерируются на сервере через `openssl rand -hex 32` **только если пусты или
-отсутствуют** и пишутся в `/opt/tippy/.env` с `chmod 600` — ключи не уходят с
-машины. Любую переменную можно передать самому: тогда она просто сливается в
-`.env`.
+При создании `/opt/tippy/.env` скрипт генерирует пароль PostgreSQL.
+При повторном запуске пароль должен совпадать с паролем существующей базы.
+Скрипт заполняет отсутствующие `HOT_WALLET_KEY`, `WALLET_ENC_KEY` и `SECRET_KEY`
+на сервере через `openssl rand -hex 32` и сохраняет файл с правами `600`.
 
 После старта скрипт ждёт `healthy`-статуса контейнера, печатает
 `DEPOSIT_ADDRESS` (адрес, который читается из самого приложения, а не из
 документации), проверяет туннель и `GET ${MINI_APP_URL}/app`; без
 `MINI_APP_URL` прямо говорит, что кнопка Mini App работать не будет.
 
-> ⚠️ `curl | sudo bash` исполняет то, что лежит в `main` на момент вызова:
-> сначала прочитай файл — или запусти его уже склонированным,
-> `sudo bash deploy/bootstrap_oracle.sh`.
->
 > ⚠️ Сгенерированный ключ hot wallet существует **только** в `.env` на этой
 > VM. Бэкап базы (`scripts/backup_and_monitor.sh`) его не касается, поэтому
 > забери `.env` в свой менеджер паролей **до** пополнения адреса.
@@ -196,29 +207,19 @@ docker --version       # проверка
 
 ### 1.3. Перенос проекта
 
-Вариант А — по git (рекомендуется, так проще обновляться):
+На сервере с установленным Git подготовь новый каталог для первого запуска.
 
 ```bash
-# на сервере
-mkdir -p /opt/tipbot && cd /opt/tipbot
-# скопируй проект (репозиторий) сюда; .env НЕ в git — загрузи отдельно:
+sudo install -d -m 700 -o "$USER" /opt/tipbot
+git clone https://github.com/ssrjkk/tippy-on-base.git /opt/tipbot
 ```
 
-Вариант Б — с локальной машины (scp/rsync):
+Из корня локального проекта передай подготовленный `.env` отдельно.
+Замени `user@SERVER_IP` на имя пользователя и адрес своего сервера.
 
 ```bash
-# с локальной машины (Windows PowerShell):
-scp -r D:\base\tipbot user@SERVER_IP:/opt/tipbot
-# затем на сервере удали лишнее:
-cd /opt/tipbot && rm -rf .git data .pytest_cache .benchmarks
-```
-
-`.env` передавай отдельно, чтобы не потерять в git:
-
-```bash
-scp D:\base\tipbot\.env user@SERVER_IP:/opt/tipbot/.env
-# на сервере:
-chmod 600 /opt/tipbot/.env
+scp .env user@SERVER_IP:/opt/tipbot/.env
+ssh user@SERVER_IP 'chmod 600 /opt/tipbot/.env'
 ```
 
 > ⚠️ После переноса убедись, что `.env` есть на сервере:
@@ -239,21 +240,17 @@ docker compose up -d --build
 # 1. все сервисы запущены (db + app + cloudflared)
 docker compose ps          # db: Up (healthy), app: Up (healthy)
 
-# 2. логи бота — должен появиться "hot wallet: 0x…" (bot/main.py) и polling
-docker compose logs -f app
+# 2. В режиме polling в логах появится «bot polling starting».
+docker compose logs --tail=50 app
 
-# 3. здоровье дашборда (на сервере)
-curl -s http://localhost:8000/api/health
-
-# 4. обязательства vs on-chain баланс (на сервере; в первый момент 0/0)
-curl -s http://localhost:8000/api/solvency
+# 3. Обе проверки выполняются внутри контейнера приложения.
+docker compose exec -T app python -c "from urllib.request import urlopen; print(urlopen('http://127.0.0.1:8000/api/health', timeout=10).read().decode())"
+docker compose exec -T app python -c "from urllib.request import urlopen; print(urlopen('http://127.0.0.1:8000/api/solvency', timeout=15).read().decode())"
 ```
 
-Ожидаемый ответ `/api/health`:
-
-```json
-{"status": "ok", "chain_head": 21000000, "last_scanned_block": 21000000, "deposit_lag": 0, ...}
-```
+В ответе `/api/health` проверь поля `status` и `db`. В штатном режиме оба
+равны `ok`. Состояние сети Base проверяй отдельно по `chain_head` и
+`deposit_lag`. Если значения отсутствуют, проверь доступ к RPC и логи сканера.
 
 ---
 
@@ -307,65 +304,37 @@ USDC пользователей лежит в контракте, а не на E
 Бот работает без веб-порта, но дашборд нужен публично (страницы рынков,
 QR-донаты, solvency — всё это для гранта и для пользователей).
 
-### 3.1. Минимум: открыть порт 8000
+### 3.1. Cloudflare Tunnel в Compose
+
+Сервис `cloudflared` обращается к `http://app:8000` по внутренней сети.
+Проверь, что маршрут домена указывает на этот адрес. На сервере достаточно
+проверок из этапа 2. Подключение к `localhost:8000` с хоста в этой
+конфигурации не работает, поскольку Compose не публикует порт.
+
+### 3.2. Проверка публичного домена
+
+Подставь свой домен и проверь доступ снаружи.
 
 ```bash
-sudo ufw allow 8000/tcp
-# дашборд: http://SERVER_IP:8000
+curl -fsS https://tipbot.example.com/api/health
 ```
 
-### 3.2. Правильно: домен + HTTPS (рекомендуется)
+Сравни результат с проверкой внутри `app`. Если она проходит, а публичная
+страница недоступна, посмотри `docker compose logs cloudflared` и проверь
+маршрут. После изменения `.env` примени настройки через `docker compose up -d`.
 
-Поставь **Caddy** (сам выпускает Let's Encrypt сертификаты):
+### 3.3. Отдельный запуск в режиме webhook
 
-```bash
-sudo apt install -y caddy
-sudo nano /etc/caddy/Caddyfile
-```
+Штатный `deploy/run.py` запускает polling. Для webhook используй отдельный
+запуск `python -m bot.main` с доступной базой и публичным HTTPS-адресом,
+направленным на этот процесс. Не запускай одновременно второй экземпляр
+бота с тем же токеном.
 
-```
-tipbot.example.com {
-    reverse_proxy localhost:8000
-}
-```
-
-```bash
-sudo systemctl reload caddy
-# дашборд: https://tipbot.example.com
-```
-
-> URL вида `https://tipbot.example.com` идёт в форму гранта («Link to your
-> live product») и в QR-коды донат-страниц.
-
-### 3.3. Webhook-режим (вместо long polling)
-
-Polling работает и без домена, но webhook надёжнее (Telegram сам доставляет
-апдейты; меньше RPC-нагрузки). Нужен HTTPS-домен (уже есть, шаг 3.2):
-
-```bash
-# .env
-WEBHOOK_URL=https://tipbot.example.com
-WEBHOOK_PATH=/telegram-webhook
-# WEBHOOK_SECRET=          # обязательно при WEBHOOK_URL (минимум 16 символов)
-```
-
-Caddyfile (тот же домен, что в 3.2):
-
-```
-tipbot.example.com {
-    reverse_proxy localhost:8000
-}
-```
-
-Перезапуск: `docker compose restart app cloudflared` — при старте `app` сам вызывает
-`setWebhook` (в логах: `webhook registered: https://tipbot.example.com`).
-Проверка: `curl -s https://api.telegram.org/bot<TOKEN>/getWebhookInfo` →
-`url` = твой домен, `last_error_date` пуст.
-
-> Один процесс, один порт: webhook-эндпоинт `POST /telegram-webhook` живёт
-> внутри FastAPI (`web/hook.py`), секрет проверяется по заголовку
-> `X-Telegram-Bot-Api-Secret-Token` (403 при несовпадении), кривые апдейты
-> не заставляют Telegram пересылать их вечно (отвечаем 200).
+Задай `WEBHOOK_PATH=/telegram-webhook`, полный
+`WEBHOOK_URL=https://tipbot.example.com/telegram-webhook` со своим доменом
+и отдельный случайный `WEBHOOK_SECRET` длиной не менее 16 символов.
+При старте `bot/main.py` передаёт полный URL в Telegram и запускает FastAPI.
+Проверь запись `webhook registered` в логе и отправь боту команду `/start`.
 
 ### 3.4. Без домена: cloudflared-туннель (тест мини-аппа с телефона)
 
@@ -507,31 +476,45 @@ cron-строка поверх `scripts/backup_and_monitor.sh`, и постав�
 ```bash
 crontab -e
 # каждые 6 часов, 14 копий, максимум 30 дней
-0 */6 * * * /opt/tipbot/scripts/backup_and_monitor.sh /opt/tipbot/backups >> /var/log/tippy-backup.log 2>&1
+0 */6 * * * bash /opt/tipbot/scripts/backup_and_monitor.sh --compose /opt/tipbot/backups >> /var/log/tippy-backup.log 2>&1
 ```
 
-Скрипт кладёт архивы в `BACKUP_DIR` (по умолчанию `./backups` **на хосте**, не в
-volume — `pgdata` — единственный volume стека), проверяет, что внутри действительно
-`PostgreSQL database dump`, а не пустой gzip, и жалуется в `ALERT_WEBHOOK`, если
-что-то из этого не так; `BACKUP_REMOTE` дополнительно синхронит копии по rsync.
-`scripts/backup_db.sh` — тот же дамп без алертинга и rsync, с ретеншеном в 7 копий.
+Флаг `--compose` запускает `pg_dump` внутри сервиса `db`. Порт PostgreSQL
+остаётся закрыт для хоста. Архив попадает в каталог на хосте. В этом режиме
+передай `ALERT_WEBHOOK` и `BACKUP_REMOTE` через окружение процесса cron.
+Для rsync выдели отдельный каталог, так как синхронизация удаляет лишние файлы.
+Если стек запущен с особым именем проекта, передай то же `COMPOSE_PROJECT_NAME`.
 
-Ручной бэкап одним заходом:
+Ручной запуск из корня проекта
 
 ```bash
-docker compose exec db pg_dump -U tippy -d tippy | gzip > tipbot-$(date +%F).sql.gz
+bash ./scripts/backup_and_monitor.sh --compose ./backups
 ```
 
-Восстановление (роль и база стека — `tippy`, их задаёт `POSTGRES_USER`/`POSTGRES_DB`
-в `docker-compose.yml`; `tipbot` — имя **тестовой** базы из `tests/conftest.py`):
+Для PostgreSQL вне Compose задай доступный с хоста `DATABASE_URL`.
+Скрипт `scripts/backup_db.sh` хранит семь архивов и работает без rsync и оповещений.
+Для чтения пропущенных настроек из `.env` требуется Python 3 с `python-dotenv`.
+
+Перед восстановлением проверь архив на отдельной базе по
+[инструкции](OPERATIONS.md#backup-verification). В рабочей базе восстановление
+перезапишет данные. Укажи проверенный файл в `BACKUP_FILE`, останови процессы
+записи и проверь имя базы в приглашении. Команды для штатного стека
 
 ```bash
-docker compose exec -T db psql -U tippy -d tippy < tipbot-2026-08-19.sql
-docker compose restart app cloudflared
+(
+  set -euo pipefail
+  : "${BACKUP_FILE:?Укажи проверенный архив}"
+  docker compose stop cloudflared app
+  bash ./scripts/restore_db.sh --compose tippy "$BACKUP_FILE"
+  docker compose exec -T db psql -X -U tippy -v ON_ERROR_STOP=1 -d tippy \
+    -c "SELECT current_database(), version_num FROM alembic_version" \
+    -c "SELECT count(*) FROM users"
+)
 ```
 
-Бэкап — это вся пользовательская история и балансы, не пропускай установку cron:
-стек переживает перезапуск, диск — нет.
+Сверь версию схемы, количество пользователей, остатки и незавершённые
+переводы. После сверки и необходимых миграций верни сервисы командой
+`docker compose up -d app cloudflared`.
 
 ### Безопасность (коротко)
 
@@ -550,7 +533,7 @@ docker compose restart app cloudflared
 | Депозит не зачисляется | RPC публичный/rate-limited | поставь Alchemy/Infura в `BASE_RPC_URL` |
 | `deposit_lag` растёт | сканер отстаёт от head | см. `docker compose logs app`; проверь RPC |
 | Вывод «Ошибка отправки» + рефанд | нет ETH на hot wallet | пополни кошелёк, повтори |
-| Дашборд не открывается снаружи | порт закрыт | `sudo ufw allow 8000/tcp` или Caddy (3.2) |
+| Дашборд не открывается снаружи | нет связи с туннелем | проверь `docker compose logs cloudflared` и маршрут домена (3.2) |
 | healthcheck Failed | `/api/health` недоступен внутри | `docker compose logs app` |
 | Часы сервера ушли | подписи nonce «устарели» | `timedatectl set-ntp true` |
 

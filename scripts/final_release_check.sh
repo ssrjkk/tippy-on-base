@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Final release gate — runs all pre-deploy checks
 # Exit 0 = ready to deploy, Exit 1 = blockers found
-# Usage: ./scripts/final_release_check.sh
+# Usage: bash scripts/final_release_check.sh
 
 set -euo pipefail
 
@@ -9,14 +9,29 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 cd "$PROJECT_ROOT"
 
-# Load .env so checks that need live config (alembic fresh-DB test) see the
-# same DATABASE_URL the app would use. Never overrides real env vars.
-if [ -f .env ]; then
-    set -a
-    # shellcheck disable=SC1091
-    source .env
-    set +a
-fi
+# Only validate_env.py and Compose need deployment settings. Each reads
+# dotenv itself. Never execute the file or infer a test host from DATABASE_URL.
+export TEST_DATABASE_URL="${TEST_DATABASE_URL:-postgresql://tipbot:tipbot@localhost:5432/tipbot_test}"
+export TEST_ADMIN_DATABASE_URL="${TEST_ADMIN_DATABASE_URL:-postgresql://tipbot:tipbot@localhost:5432/postgres}"
+
+# conftest recreates tipbot_test at import and truncates the configured DB.
+# Refuse an inconsistent pair before starting either database check.
+validate_test_targets() {
+    python - <<'PYTARGETS'
+import os
+from psycopg.conninfo import conninfo_to_dict
+
+test, admin = [
+    conninfo_to_dict(os.environ[name])
+    for name in ("TEST_DATABASE_URL", "TEST_ADMIN_DATABASE_URL")
+]
+if test.get("dbname") != "tipbot_test" or admin.get("dbname") != "postgres":
+    raise SystemExit("Expected tipbot_test and postgres on the same test server")
+for key, default in (("host", ""), ("hostaddr", ""), ("port", "5432"), ("service", "")):
+    if test.get(key, default) != admin.get(key, default):
+        raise SystemExit(f"Test database settings disagree on {key}")
+PYTARGETS
+}
 
 # MSYS path translation: on Git Bash (Windows), spawning a native binary
 # converts env values that look like POSIX paths ("/telegram-webhook") into
@@ -37,12 +52,10 @@ run_pytest() {
         -u ADMIN_TG_ID -u EXPECTED_CHAIN_ID -u BASE_RPC_URL -u AGENT_TG_ID \
         -u WEBHOOK_URL -u METRICS_TOKEN -u METRICS_ALLOW_LOOPBACK \
         -u VAULT_ADDRESS -u AI_API_KEY -u TIPBOT_BOT_USERNAME \
-        -u USDC_ADDRESS -u VAULT_ADDRESS -u OUTCOME_MARKET_ADDRESS \
+        -u USDC_ADDRESS -u OUTCOME_MARKET_ADDRESS \
         -u PAYMASTER_ADDRESS -u SMART_ACCOUNT_FACTORY_ADDRESS \
         -u CREATE2_FACTORY_ADDRESS -u ENTRYPOINT_ADDRESS \
-        BASE_RPC_FALLBACK_URLS="" \
-        TEST_DATABASE_URL="$TEST_DATABASE_URL" \
-        TEST_ADMIN_DATABASE_URL="$TEST_ADMIN_DATABASE_URL" \
+        BASE_RPC_FALLBACK_URLS="" PYTHON_DOTENV_DISABLED=1 DATABASE_URL="$TEST_DATABASE_URL" \
         python -m pytest tests/ -q --timeout=60 -m "not production"
 }
 
@@ -92,70 +105,51 @@ check ".env file exists" test -f .env
 
 echo ""
 echo "--- 2. Code quality ---"
-check "ruff lint passes" ruff check .
-check "no syntax errors (python)" python -m compileall -q bot web tests
+check "ruff lint passes" python -m ruff check bot web tests deploy agent scripts alembic
+check "no syntax errors (python)" python -m compileall -q bot web tests deploy agent scripts alembic
 
 echo ""
 echo "--- 3. Tests ---"
-# conftest defaults to tipbot:tipbot@localhost:5432; point the test database at
-# whatever host:port DATABASE_URL in .env uses (e.g. a dev Postgres on 5434).
-if [ -z "${TEST_DATABASE_URL:-}" ]; then
-    hostport="${DATABASE_URL#*://}"
-    hostport="${hostport#*@}"
-    hostport="${hostport%%/*}"
-    export TEST_DATABASE_URL="postgresql://tipbot:tipbot@${hostport}/tipbot_test"
-    export TEST_ADMIN_DATABASE_URL="postgresql://tipbot:tipbot@${hostport}/postgres"
-fi
-check "pytest suite passes" run_pytest
-
-echo ""
-echo "--- 4. Database ---"
-# Create a throwaway database, migrate it from zero, drop it. Proves the full
-# migration chain runs on a clean host (new VPS / CI) without touching prod data.
-# The admin connection uses the tipbot role (same as conftest's TEST_ADMIN_URL):
-# the app's own role may lack CREATEDB on an external host.
-GATE_DB_NAME="tippy_gate_$(date +%s)"
-hostport="${DATABASE_URL#*://}"
-hostport="${hostport#*@}"
-hostport="${hostport%%/*}"
-GATE_ADMIN_URL="postgresql://tipbot:tipbot@${hostport}/postgres"
-GATE_DB_URL="postgresql://tipbot:tipbot@${hostport}/$GATE_DB_NAME"
-check "alembic migrations apply on a fresh database" python - "$GATE_ADMIN_URL" "$GATE_DB_NAME" "$GATE_DB_URL" <<'PYEOF'
+if validate_test_targets; then
+    check "pytest suite passes" run_pytest
+    echo ""
+    echo "--- 4. Database ---"
+    check "alembic reaches head on a fresh database" python - <<'PYEOF'
 import os
+import secrets
 import subprocess
 import sys
 
 import psycopg
+from psycopg import sql
+from psycopg.conninfo import conninfo_to_dict
+from sqlalchemy.engine import make_url
 
-admin_url, db_name, db_url = sys.argv[1], sys.argv[2], sys.argv[3]
+admin_url = os.environ["TEST_ADMIN_DATABASE_URL"]
+db_name = "tippy_gate_" + secrets.token_hex(8)
+db_url = make_url(admin_url).set(database=db_name).render_as_string(hide_password=False)
+if conninfo_to_dict(db_url).get("dbname") != db_name:
+    raise SystemExit("TEST_ADMIN_DATABASE_URL overrides the temporary database name")
 
+# Keep the admin session for cleanup. If CREATE fails we own nothing to drop.
 with psycopg.connect(admin_url, autocommit=True) as c:
-    c.execute(f'DROP DATABASE IF EXISTS "{db_name}" WITH (FORCE)')
-    c.execute(f'CREATE DATABASE "{db_name}"')
-
-try:
-    env = dict(os.environ, DATABASE_URL=db_url)
-    rc = subprocess.run(
-        [sys.executable, "-m", "alembic", "upgrade", "head"],
-        env=env,
-    ).returncode
-    if rc != 0:
-        print("alembic upgrade head failed on a fresh database", file=sys.stderr)
-finally:
-    with psycopg.connect(admin_url, autocommit=True) as c:
-        c.execute(f'DROP DATABASE IF EXISTS "{db_name}" WITH (FORCE)')
-
-sys.exit(rc)
+    db = sql.Identifier(db_name)
+    c.execute(sql.SQL("CREATE DATABASE {}").format(db))
+    try:
+        env = dict(os.environ, DATABASE_URL=db_url, PYTHON_DOTENV_DISABLED="1")
+        for args in (("upgrade", "head"), ("current", "--check-heads")):
+            subprocess.run([sys.executable, "-m", "alembic", *args], env=env, check=True)
+    finally:
+        c.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(db))
 PYEOF
-warn_check "no pending migrations" python -m alembic heads
+else
+    echo "  [FAIL] Invalid test database configuration. Database checks skipped."
+    FAIL=$((FAIL + 1))
+fi
 
 echo ""
 echo "--- 5. Docker ---"
-if [ -n "${CLOUDFLARE_TUNNEL_TOKEN:-}" ]; then
-    check "docker-compose config valid" docker compose config
-else
-    check "docker-compose config valid (dev, no tunnel token)" bash -c 'CLOUDFLARE_TUNNEL_TOKEN=gate-placeholder docker compose config >/dev/null'
-fi
+check "docker-compose config valid" docker compose config --quiet
 check "Dockerfile exists" test -f Dockerfile
 
 echo ""
@@ -173,12 +167,12 @@ if command -v forge &>/dev/null; then
     warn_check "forge test" forge test
     warn_check "slither contracts/" slither contracts/
 else
-    echo "  [SKIP] Foundry not installed — run: scripts/setup_foundry.sh"
+    echo "  [SKIP] Foundry not installed — run: bash scripts/setup_foundry.sh"
 fi
 
 echo ""
 echo "--- 8. Production readiness ---"
-check "backup script executable" test -x scripts/backup_and_monitor.sh
+check "backup script parses" bash -n scripts/backup_and_monitor.sh
 check "health endpoint script exists" test -f tests/test_production_health.py
 check "CI workflow exists" test -f .github/workflows/ci.yml
 check "prod health workflow exists" test -f .github/workflows/prod-health-check.yml

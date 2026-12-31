@@ -5,11 +5,10 @@ agent payments, inside Telegram.**
 
 Author: [@ssrjkk](https://github.com/ssrjkk) · Bot: [@tippy_on_base_bot](https://t.me/tippy_on_base_bot)
 
-This document describes what the product does, what it can become, and how it can
-earn. Every capability is labelled with its real status, and every internal number
-is reproducible from the repository (see [Appendix A](#appendix-a--reproducing-the-numbers)).
-External funding figures are quoted from the programs' own pages and listed in
-[Sources](#sources).
+Tippy lets a Telegram user tip someone by replying to a message. The
+[English demo](https://tippy-on-base.pages.dev/review/) simulates this flow
+in the browser. Section 4 describes the server implementation. Appendix A
+shows how to reproduce the code and test counts.
 
 ---
 
@@ -20,16 +19,17 @@ External funding figures are quoted from the programs' own pages and listed in
   (паримутуэл и LMSR-AMM), платный контент, токены авторов с дивидендами,
   рекуррентные подписки, автономный AI-агент и приём платежей от AI-агентов по x402.
 - **Что уже написано:** 47 команд бота, 53 HTTP-маршрута, 9 контрактов, 18 доменных
-  миксинов леджера, 10 модулей агента, 1568 обычных тестов + 199 боевых. Три языка.
-- **Что выключено флагами:** ончейн-рынки (ERC-1155) и gasless-кошельки (ERC-4337).
-  Код есть, деплой на mainnet — нет.
-- **Что приносит деньги сегодня:** ровно одна строка — комиссия 1% с вывода.
-  Комиссия 2% с выигрыша — доход **создателя** рынка, не платформы.
-- **Точки роста:** включить ончейн и gasless, выйти на mainnet (multisig-владелец
-  vault, задержка передачи владения — в контракте её нет, редеплой
-  SmartAccount/paymaster, мультиподпись и восстановление аккаунта), добавить платформенную долю в
-  денежные потоки, продавать подписку на премиум-функции, получить грант
-  Base Builder Grants (1–5 ETH, ретроактивно) и попасть в Base Batches ($100K).
+  миксинов леджера, 10 модулей агента, 1591 обычных тестов + 199 боевых. Три языка.
+- **Публичное демо** работает на примерах в браузере без подключения к кошельку,
+  базе данных или сети Base. Переводы и вывод средств можно только смоделировать.
+- **По умолчанию выключены** ончейн-рынки (ERC-1155), gasless-кошельки (ERC-4337)
+  и приём платежей по x402.
+- **Модель дохода.** В коде предусмотрена комиссия 1% с вывода.
+  Фактическая выручка проекта пока не подтверждена. Комиссию 2% с выигрыша
+  получает создатель рынка.
+- **Ближайшая цель** — проверить весь путь платежа в Base Sepolia, сверить
+  записи в леджере с транзакциями и проверить атрибуцию по Builder Code.
+  Перед запуском в основной сети нужен независимый аудит.
 - **Чего не будет:** кредитования. Леджер не умеет давать в долг, и обещать лимит
   займа без операции займа — значит обещать деньги, которых продукт не может двигать.
 
@@ -39,42 +39,43 @@ External funding figures are quoted from the programs' own pages and listed in
 
 | Label | Meaning |
 | --- | --- |
-| **Live** | Implemented, tested, and running on the demo origin |
-| **Built, off** | Implemented and tested, disabled by configuration on the demo |
-| **Proposed** | Not implemented. Named here as a plan, never as a capability |
+| **Implemented** | The repository contains the code for this feature. Running it requires a configured backend. |
+| **Built, off** | The code is present and the default server configuration disables it. |
+| **Proposed** | A possible future addition. |
 
-The demo origin runs on **Base Sepolia** (chain id 84532). Its database holds
-seeded demonstration data, not users. No figure in this paper is presented as
-traction, revenue or market share.
+The public Cloudflare Pages build contains a [landing page](https://tippy-on-base.pages.dev/),
+a [Mini App preview](https://tippy-on-base.pages.dev/app/) and the English simulation.
+`deploy/build_pages.py` packages static assets and selects demo mode. The displayed
+balances, network settings, usage figures and reserves all come from sample data.
+The preview sends no transactions and runs no Telegram bot, API or database.
+
+A connected Base Sepolia pilot remains to be verified. This paper reports no
+measured user adoption, revenue or mainnet volume.
 
 ## 2. Problem and positioning
 
-Crypto payments never reached the place where communities actually talk. A Telegram
-group of 5,000 people has no way to tip a contributor, run a prediction market on
-its own outcome, sell a paid analysis post, or let an AI agent pay for an action —
-without sending everyone to an external dApp, a seed phrase and a gas token.
+A developer fixes a build in a Telegram group. Someone wants to say thanks
+with a dollar. Asking for a wallet address and switching apps can take longer
+than writing the fix. Tippy identifies the recipient from the original message
+and lets a funded sender tip them in the chat.
 
-Tippy puts the whole economy inside the chat:
+- **Custody.** The operator controls a Base hot wallet. The backend records user
+  balances in PostgreSQL and compares the reserves it can read with its liabilities.
+  A vault can cap the relayer's payouts. Multisig ownership is a launch requirement
+  in §6.
+- **Settlement.** Internal tips, stakes, trades and paywall purchases use ledger
+  entries and consume no network gas. Withdrawals require an on-chain transaction
+  and can be batched.
+- **Transaction history.** `tx_log.amount` is positive. `bot/tx_view.py` derives
+  direction, label and counterparty from `kind`. The ledger writes each amount
+  once. Settlement can update the withdrawal hash and the status of a withdrawal
+  or its associated fee.
 
-- **Custody is explicit, not hidden.** Balances are internal ledger entries backed
-  by a hot wallet on Base. `docs/SECURITY.md` states the model in one sentence: the
-  hot wallet is custodial by design, and a multisig owner caps what the relayer key
-  can do. The product publishes its reserves against its liabilities instead of
-  asking users to trust the wording.
-- **Money moves without gas.** Tips, stakes, trades and paywall purchases are ledger
-  operations: instant, free, and reversible only through the documented refund path.
-  Gas appears once, at withdrawal, where it is batched.
-- **One accounting truth.** `tx_log.amount` is always positive; sign, label and
-  counterparty come from `kind` through `bot/tx_view.py`. A row is never deleted and
-  its money columns are written once — the only `UPDATE tx_log` in the codebase sets
-  a withdrawal's status and hash.
-
-Positioning: **the community economy layer for Telegram on Base**, with agent-native
-payment rails. Not a wallet, not a DEX, not a lending protocol.
+The first proposed pilot focuses on tips and settlement in Telegram groups.
 
 ## 3. Architecture at a glance
 
-Four processes, one Postgres ledger, one chain:
+The backend uses one PostgreSQL ledger and one configured chain. Its main components are listed below.
 
 | Process | Role |
 | --- | --- |
@@ -87,8 +88,8 @@ Cross-process safety comes from `SELECT … FOR UPDATE` and guarded
 `INSERT … WHERE` statements, not from the in-process `RLock`. The lock serializes
 one process only; the database serializes the rest.
 
-Contracts (9 total: 8 production plus a test-only USDC stand-in, with a deploy
-script and two Forge test suites):
+The repository contains 9 contracts, including a test-only USDC stand-in.
+Two deploy scripts and two Forge test suites accompany them.
 
 | Contract | Purpose |
 | --- | --- |
@@ -104,7 +105,7 @@ script and two Forge test suites):
 
 ## 4. Complete function inventory
 
-### 4.1 Telegram bot — 47 commands, 7 groups (Live)
+### 4.1 Telegram bot — 47 commands, 7 groups (Implemented)
 
 | Group | Commands |
 | --- | --- |
@@ -120,7 +121,7 @@ The catalog is plain data in `bot/commands_catalog.py`, read by both the bot (wh
 wraps it into `BotCommand`) and the web process (which publishes it through
 `/api/info`), so the menu and the website cannot drift apart.
 
-### 4.2 Web and Mini App — 53 HTTP routes (Live)
+### 4.2 Web and Mini App — 53 HTTP routes (Implemented)
 
 - **35 routes in `web/server.py`**: the landing page with a working workspace
   (balance, tip, withdraw, markets, bets, create, onchain, history), a slide-over
@@ -154,7 +155,7 @@ clipping, and walked by a real Tab key that must stay inside the layer — the
 screen under a full-width panel is made `inert`, which is the only mechanism that
 removes it from the tab order and the accessibility tree at the same time.
 
-### 4.3 Prediction markets — two engines (Live) plus a third (Built, off)
+### 4.3 Prediction markets — two engines (Implemented) plus a third (Built, off)
 
 **Parimutuel pools (`/bet`).** Stakes accumulate into a pot; at resolution the pot
 is split pro-rata among the winning stakes using integer arithmetic. The floor
@@ -175,21 +176,21 @@ can never reach money that belongs to a loser. Cancellation refunds
 proportionally when the escrow is short.
 
 **On-chain outcome shares (`/oc*`).** `OutcomeMarket.sol` mints ERC-1155 outcome
-tokens priced by `LMSR.sol`, with redemption after resolution. **Built, off**:
-`/api/info` reports `onchain_markets_enabled: false` because
-`OUTCOME_MARKET_ADDRESS` is unset on the demo.
+tokens priced by `LMSR.sol`, with redemption after resolution. **Built, off**.
+The backend sets `onchain_markets_enabled` in `/api/info` from the presence of
+`OUTCOME_MARKET_ADDRESS`. The static preview uses a fixed example value.
 
 One percentage rounder exists for the whole product: `onchain_market.price_pct`
 with `ROUND_HALF_UP`. A gate fails the build if the market list and the market page
 print different prices for the same share.
 
-### 4.4 Creator economy (Live)
+### 4.4 Creator economy (Implemented)
 
 | Function | What it does | Limits |
 | --- | --- | --- |
 | `/paywall` | sell a post: the list shows the item, the body is delivered only after payment | 50 items per user, title 120 chars, body 4000 chars |
 | paid channels | sell time-limited access to a Telegram channel, with expiry | 5 channels per user |
-| `/createtoken` `/buytoken` | author token; revenue accrues and is distributed to holders as dividends | distribution is idempotent across processes |
+| `/createtoken` `/buytoken` | internal creator units with claims on existing allocations | no automatic split of tips or winnings |
 | `/subscribe` `/subscriptions` `/cancelsub` | recurring payments to a creator: daily, weekly, biweekly, monthly | compare-and-set on `next_execution`, so two executor loops cannot double-debit |
 | `/basename` | Base name service: reverse-resolve the deposit address (ENSIP-19 on the L2 resolver), or check a name's availability and owner on-chain | nothing stored — the chain is the source of truth |
 | `/donate` | one-off donation to a creator or community | — |
@@ -200,9 +201,11 @@ The win commission (2% of profit in parimutuel, 2% of the payout in LMSR) is
 **creator income** in both engines. That is a deliberate incentive: the person who
 brings liquidity and resolves the market honestly is paid by the market itself.
 
-### 4.5 Agent-native payments (Live)
+### 4.5 Agent-native payments (Implemented)
 
-**x402.** An AI agent POSTs `/api/x402/tip?recipient=…&amount=…` with no payment
+**x402 (Built, off).** Both payment endpoints return HTTP 503 unless the
+backend has `X402_ENABLED=1` and a receive address. With x402 enabled, an agent
+POSTs `/api/x402/tip?recipient=…&amount=…` with no payment
 header and receives `402 Payment Required` in both shapes at once: the `x-402-*`
 headers and the flat JSON keys (`detail`, `amount_usdc`, `pay_to`) that
 first-generation clients read, and the official `accepts[]` envelope (x402 v1,
@@ -218,9 +221,10 @@ can never be redeemed for another. Two payment paths then unlock the same credit
   An authorization that signs for more than the quote is credited at the quote;
   the rest stays in the receive pool.
 * **Legacy path** — repeat with `x-402-payment: <tx_hash>`. The endpoint verifies
-  the Transfer on-chain before crediting. The transaction hash is the primary key
-  of `x402_payments` and the deposit scanner skips it, so a payment is never
-  credited twice and liabilities stay exact. A repeated hash answers 409.
+  the chain, receipt and block hash after `DEPOSIT_CONFIRM_BLOCKS`. Only distinct
+  Transfer events from one sender that match the exact invoice total qualify.
+  While waiting for confirmations, retry with the same hash and invoice ID.
+  Do not send another payment. A previously credited hash returns 409.
 
 Either rail also sells paywall content through `POST /api/x402/paywall`. The floor is
 `X402_MIN_USDC` (0.01 USDC) and an invoice lives 300 seconds after it is issued. The
@@ -228,10 +232,9 @@ ceiling is `MAX_TIP_USDC` (1000 USDC), the same cap the Telegram handlers enforc
 amount outside that range answers 400
 naming the bound it broke — `amount is over the 1000 USDC limit of this site` —
 because a generic "recipient and amount are required" tells an agent to add a
-parameter it already sent, and it resends the identical request forever. The
-landing runs this handshake against the site that serves it — the section
-«Счёт за один HTTP-запрос»: a real 402, the invoice's own address and amount
-filled into both request forms, and the refusal paths next to it.
+parameter it already sent. On a configured backend, the landing page can
+request an invoice and display its address, amount and retry instructions.
+The public preview shows an example request and issues no invoice.
 
 **Autonomous agent** (`agent/`, 10 modules). A perceive → decide → act → attest
 loop: RSS news ingestion (CryptoPanic with a token, plus free public fallbacks),
@@ -245,7 +248,7 @@ Agent safety knobs are real configuration, not prose: daily spend cap 50 USDC,
 per-transaction cap 10 USDC, 20 actions per hour, stop-loss at 20% drawdown, halt
 after 3 consecutive errors with a 300 s cooldown, LLM budget 5 USD/day.
 
-### 4.6 AI assistant (Live)
+### 4.6 AI assistant (Implemented)
 
 `/ask` and `POST /api/ask` answer questions about the product and its data. The
 provider chain is discovered and health-tracked in database rows (`ai_usage_day`,
@@ -258,33 +261,48 @@ fallback that can be switched off.
 There is no "AI disabled" state: when no model answers, `/ask` serves real ledger
 data through `bot/ai_data.py` and says that it did.
 
-### 4.7 Wallet, deposits and withdrawals (Live; gasless Built, off)
+### 4.7 Wallet, deposits and withdrawals (Implemented)
 
-- **Deposits**: a block scanner credits USDC transfers to the hot wallet; the
-  x402 hash set is excluded so an agent payment is not credited twice.
-  `/claim <tx_hash>` lets a user claim a deposit manually, under the same
-  confirmation-blocks maturity gate as the scanner — a deposit that may still be
-  reorged is never credited, because that would mint unbacked balance.
+- **Deposits** require a USDC Transfer to the hot wallet observed at the
+  configured confirmation depth. The scanner rechecks the unconfirmed part of
+  its previous range after downtime. Manual claims and wallet linking use the
+  same verification record. A single hash can cover several transfers from
+  one sender. Transfers from multiple senders in one transaction require
+  operator reconciliation. The scanner excludes payments booked by x402.
+  A height rollback places affected open deposits on hold. The confirmation
+  policy cannot reverse credits that were already spent before a deep reorg.
   `/api/health` publishes `chain_head`, `last_scanned_block` and `deposit_lag`.
 - **Withdrawals**: staged single-use confirmation token (TTL 600 s), minimum
-  1 USDC, 5 per day, large-withdrawal threshold 500 USDC, stuck-withdrawal timeout
-  600 s with a compensating ledger row so the money is never lost in limbo.
-  Batching flushes on 60 s / 20 withdrawals / 50 USDC, with a direct-send fallback.
-- **Wallet linking**: up to 10 addresses per user, `/link` + `/confirm`,
-  `/import` `/export` for key material, `/tx <hash>` for an on-chain lookup
-  (status, USDC value, sender, recipient, explorer link).
+  1 USDC, 5 per day and a large-withdrawal threshold of 500 USDC. A pending
+  request without a transaction hash can be refunded after 600 s. Once a hash
+  is recorded, the worker waits for a receipt in the canonical block and
+  checks the same confirmation depth as deposits before settling or refunding. A missing receipt requires
+  investigation. Each vault payout is matched to its event and successful
+  transfers are reconciled against USDC logs. A revert or a skipped payout
+  restores the amount and its fee. Batching flushes on 60 s / 20 withdrawals /
+  50 USDC, with a direct-send fallback before broadcast.
+- **Wallets.** `/link` and `/confirm` verify one external address per user.
+  The separate custodial wallet feature supports up to 10 slots by default.
+  `/wallet export` displays an address. The admin-only `/export` displays the
+  hot wallet address. Neither command exports a private key. `/tx <hash>`
+  looks up an on-chain transaction.
 - **Gasless (Built, off)**: ERC-4337 `SmartAccount` + `VerifyingPaymaster`, with
   10 sponsored transactions per account (`PAYMASTER_FREE_TX`), a per-operation USD
   gas ceiling and a global ceiling. The account's owner is the operator key, so
   this is sponsored custody rather than user custody — the same model as the
-  ledger, with gas removed from the user's path. `/api/info` reports
-  `smart_wallet_enabled: false` on the demo.
+  ledger, with gas removed from the user's path. The backend reports
+  `smart_wallet_enabled: true` only when the feature flag, factory address and
+  paymaster address are all configured.
 
-### 4.8 Trust, observability and operations (Live)
+### 4.8 Trust, observability and operations (Implemented)
 
-- **Published solvency.** `/api/solvency` sums **six** liability categories: user
-  balances, open market escrow, open bet pools, community treasuries, unswept x402
-  credit, unclaimed pending deposits. It returns `liabilities_usdc`,
+- **Solvency calculation.** `/api/solvency` sums **seven** categories of liabilities.
+  These include user balances, open market escrow, open bet pools, community
+  treasuries, unclaimed creator dividends, unclaimed deposits and unsettled withdrawals
+  with refundable fees. A credited x402 payment already appears in the
+  recipient's balance. The watcher, API and metrics count only the selected
+  treasury as backing. An outstanding sweep can therefore produce a temporary
+  shortfall. It returns `liabilities_usdc`,
   `pending_deposits_usdc`, `reserve_usdc` and `solvent`, and the landing page shows
   «недостаточно» when reserves fall short. One number, one key: a second name for
   the same figure was removed because two names are two numbers waiting to disagree.
@@ -295,19 +313,22 @@ data through `bot/ai_data.py` and says that it did.
   tuple diverge.
 - **Audit trail** (`ledger/_audit.py`), **Prometheus `/metrics`**, **`/api/health`**,
   an owner-only **`/admin`** panel that is a batch of read-only SELECTs and refuses
-  to render outside a private chat, database backup scripts, and an origin watchdog
-  that keeps the demo tunnel and services up.
+  to render outside a private chat, database backup scripts and a Windows
+  watchdog for deployments using a tunnel.
 - **Localized refusals.** A refusal is the only text a user gets instead of a
   receipt, so `web/refusals.py` answers from the same i18n catalog in the user's
   language. A signature failure says *that* it failed, never *which* comparison
   broke; the reason goes to the log.
 - **Strict CSP** with a fresh nonce stamped on every inline script and style.
 
-### 4.9 Engineering quality (Live)
+### 4.9 Engineering quality (Implemented)
+
+These counts describe the checks in the repository. A production run requires
+a reachable backend. The static preview alone cannot pass those checks.
 
 | Measure | Value |
 | --- | --- |
-| Tests | 1568 ordinary + 199 production (rendered-page and live-site gates) |
+| Tests | 1591 ordinary + 199 production (rendered-page and live-site gates) |
 | Languages | ru / en / zh, two independent catalogs, key sets gated equal |
 | Ledger domain mixins | 18 (every base of `Ledger` in `bot/ledger/__init__.py`) |
 | Agent modules | 10 (`git ls-files agent/*.py`) |
@@ -328,24 +349,24 @@ an on-chain market, the dead end), which include all four Mini App tabs.
 
 ## 5. What is measurably different
 
-1. **Negative reserves are published.** Most products in this niche show a
-   proof-of-reserves number and stop. Tippy publishes the liability side too, in six
-   named categories, and lets the answer be `solvent: false`.
-2. **Two prediction engines plus an on-chain one, in one ledger.** Parimutuel for
-   community polls, LMSR for continuous trading, ERC-1155 shares for on-chain
-   settlement — with one fee definition and one percentage rounder across all three.
+1. **Reserves and liabilities.** The backend compares reserves with seven
+   categories of liabilities. If the latter exceed reserves, the API returns
+   `solvent: false`. If reserve data is unavailable, the value is `null`.
+2. **Three market designs.** Parimutuel pools support community polls and LMSR
+   markets allow continuous trading. The optional ERC-1155 contracts add
+   on-chain settlement.
 3. **Agent payments are a first-class rail, not a webhook.** x402 invoices,
    on-chain verification, hash-as-primary-key deduplication, and an autonomous agent
    that both consumes and sells through the same rails.
 4. **The creator is paid by the market.** The 2% win commission is creator income in
    both engines, which makes liquidity provision and honest resolution somebody's
    job rather than the operator's.
-5. **The AI cannot be "off".** A keyless fallback answers from real ledger data, so
-   the assistant degrades to truth instead of to an error card.
+5. **Fallback answers.** If model providers are unavailable, the backend can
+   answer from ledger data and identifies the source.
 6. **Claims are gated.** Custody wording, resolution trust, volume definition,
    solvency categories, fee percentages, Telegram limits and design tokens are all
-   checked against the code by tests that fail the build. A whitepaper in this
-   repository cannot quietly promise something the ledger does not do.
+   checked against the code by tests. These checks cover specific assertions
+   and do not establish the state of a deployed service.
 
 ## 6. Growth roadmap
 
@@ -355,7 +376,7 @@ an on-chain market, the dead end), which include all four Mini App tabs.
   appear in the bot, the site and the Mini App.
 - Set `SMART_WALLET_ENABLED=1` with factory and paymaster addresses → gasless
   onboarding, `PAYMASTER_FREE_TX` (10 by default) sponsored transactions per account.
-- Both are **Built, off** today; neither needs new product code.
+- Both are **Built, off**. Test them separately before expanding the pilot.
 
 ### G1 — Mainnet readiness (blocking, in order)
 
@@ -375,8 +396,8 @@ an on-chain market, the dead end), which include all four Mini App tabs.
 4. Set `ORACLE_PRIVATE_KEY` so on-chain resolution is not signed by the same key
    that operates the wallet. Until then the resolution path is operator-signed, and
    the docs say so.
-5. Move the demo origin off a laptop tunnel onto a hosted server; the public
-   surface must not depend on a residential connection.
+5. Host the bot, API and PostgreSQL database separately from the static
+   preview. Verify backups, restore procedures and alerts before accepting funds.
 
 ### G2 — Distribution (product work, small)
 
@@ -410,9 +431,9 @@ ledger operation behind it.
 
 ## 7. Monetization
 
-### 7.1 What the code earns today (measured)
+### 7.1 Platform fees in the implementation
 
-**Exactly one revenue line exists: the withdrawal commission, 1%.**
+**The sole platform fee is the withdrawal commission, 1% by default.**
 
 The only `INSERT … kind='fee'` statements in the repository are
 `bot/ledger/_withdraw.py:117` and `bot/ledger/_withdraw.py:201`. The win commission
@@ -422,10 +443,9 @@ The only `INSERT … kind='fee'` statements in the repository are
 Paywall sales, channel access, creator-token trades, recurring subscriptions and
 x402 payments contain **no platform cut at all**.
 
-The structural consequence matters more than the rate: **all internal activity is
-untaxed.** Tips, stakes, trades and content sales circulate freely, and the platform
-earns only when money leaves. A product with this shape needs either very large
-exit volume or additional revenue levers.
+Internal tips, stakes, trades and content sales generate no platform fees.
+A withdrawal fee is refundable when settlement fails. Any revenue report
+would need to reconcile fees with completed payouts.
 
 ### 7.2 Revenue levers (Proposed — each needs new code)
 
@@ -457,7 +477,7 @@ higher number in a real limit, not a badge.
 | Tier | Price (USDC/month) | What it unlocks | Existing knob it raises |
 | --- | --- | --- | --- |
 | **Free** | 0 | everything in §4, current limits | — |
-| **Plus** | 5 | 20 withdrawals/day instead of 5; 25 linked wallets instead of 10; 100 paywall items instead of 50; 10 paid channels instead of 5; priority withdrawal batch | `MAX_WITHDRAWS_PER_DAY`, `MAX_WALLETS_PER_USER`, `PAYWALL_MAX_ITEMS_PER_USER`, `PAYWALL_MAX_CHANNELS_PER_USER` |
+| **Plus** | 5 | 20 withdrawals/day instead of 5; 25 custodial wallet slots instead of 10; 100 paywall items instead of 50; 10 paid channels instead of 5; priority withdrawal batch | `MAX_WITHDRAWS_PER_DAY`, `MAX_WALLETS_PER_USER`, `PAYWALL_MAX_ITEMS_PER_USER`, `PAYWALL_MAX_CHANNELS_PER_USER` |
 | **Pro** | 20 | 1000 answers/day from the assistant instead of a shared 300; larger market subsidy ceiling; 5000-char paywall bodies; agent signal subscription; CSV export of history | `AI_DAILY_ANSWERS`, `MARKET_MAX_SUBSIDY_USDC`, `PAYWALL_MAX_CONTENT_LEN` |
 | **Community** | 50 per chat | a whole group on Pro: shared treasury dashboard, market templates, moderation tools, the chat's own solvency page | new entitlement scope (chat, not user) |
 | **Agent / API** | usage-based | x402 metered access, higher rate limits, attested agent track record, webhooks | `X402_*`, agent caps |
@@ -471,47 +491,57 @@ Illustrative arithmetic, with the assumption stated: 1,000 paying users at an
 average of 8 USDC/month is 8,000 USDC/month. That is a projection from an assumed
 subscriber count, not a forecast backed by usage data.
 
-### 7.4 Grants and non-dilutive funding
+### 7.4 Grant and investment programs
 
-This project is unusually well matched to Base's funding ladder, because the
-criteria are **shipped work on Base**, and the repository already ships it.
+The programs below are candidates for further research. A grant application
+should distinguish the public simulation from verified activity on Base.
 
 | Program | What it is | Amount (as published) | Fit |
 | --- | --- | --- | --- |
-| **Base Builder Grants** | retroactive, ETH-denominated, operated by the Base team at Coinbase; for live work rather than proposals | typically **1–5 ETH** per recipient | strongest fit: a live bot, a live site, x402 and ERC-4337 already implemented |
+| **Base Builder Grant Program** | Selective cohorts for projects building on Base | up to **$5,000** plus product and go-to-market support | Consumer apps focused on transaction growth. Verify Builder Code attribution before applying. |
 | **Base Builder Rewards** | ongoing weekly ETH incentives for builders shipping real products, distributed through Talent Protocol | amount published by the program | fits once mainnet activity exists |
 | **Base Batches** | 8-week virtual accelerator for early-stage teams, focused on sectors including trading and payments | **$100,000 investment** | fits after G1; the product is exactly "trading + payments" |
 | **Base Ecosystem Fund** | pre-seed and seed investment in on-chain businesses on Base, with Coinbase Ventures | not published | fits after a mainnet launch with real usage |
 | **Coinbase Ventures** | growth-stage investment | not published | later stage |
-| **x402 Foundation** | neutral open standard for internet-native payments, created by Coinbase with Cloudflare | no grant amount published | Tippy already implements x402 **and** runs on Cloudflare Pages/Workers — a concrete contribution target |
+| **x402 Foundation** | Open payment standard created by Coinbase with Cloudflare | no grant amount published | The repository includes x402 endpoints. Cloudflare Pages serves the static demo only. |
 | **CDP builder cohorts** | Coinbase Developer Platform runs periodic grant cohorts (e.g. the AI Builder Program announced **$15K in grants**, applications closed September 2024) | per cohort | watch for an AI-agent or payments cohort; the agent and x402 rails are the pitch |
 
-Amounts and availability change; re-check each program's own page before applying.
-The figures above are quoted from the sources listed at the end, not from memory.
+The program descriptions and amounts reflect the source dates below. Verify
+the active round, eligibility and funding terms before applying.
 
-**What to put in a Base Builder Grants application** (all of it verifiable in this
-repository today):
+**Evidence to prepare for a Base Builder Grant application**
 
-1. A live Telegram bot with 47 commands and a live web workspace with 47 routes.
+1. Link the simulation and label it as such. For a connected pilot, add a
+   dated walkthrough from a fresh account and confirmed Sepolia transaction
+   links for the funding and withdrawal steps.
 2. Two prediction-market engines with integer/Decimal accounting and one shared
    fee definition, plus an implemented ERC-1155 outcome market.
-3. **x402 implemented end to end** — invoice, on-chain verification, deduplication
-   by transaction hash — on a stack that already runs on Cloudflare.
+3. Backend x402 code covering invoices, on-chain verification and transaction
+   hash deduplication. Include results from an explicitly configured test run.
 4. **ERC-4337 gasless onboarding** implemented: account, factory, verifying
    paymaster with chain-id-bound signatures, per-operation and global gas ceilings.
 5. An autonomous agent with spend caps, a circuit breaker, stop-loss and EAS
    attestations when configured (local audit records otherwise), which also
    sells its analysis through the same paywall rail.
-6. Published solvency across six liability categories, an append-only audit trail,
-   and 1568 + 199 tests including structural gates that fail the build when a
+6. A solvency calculation across seven liability categories, an audit trail,
+   and 1591 + 199 tests including structural gates that fail the build when a
    documented claim stops being true.
 7. Three languages, with the Mini App as the primary mobile surface.
 
-**What the application must not claim:** mainnet deployment, user counts, revenue,
-an audit by a third party, or a custody model the code does not implement. The demo
-runs on Base Sepolia with seeded data; say exactly that.
+**Attribution and evidence.** Set `BASE_BUILDER_CODE` to the public identifier
+assigned to Tippy in Base Dashboard. An empty value leaves transactions unchanged.
+The bot attaches an ERC-8021 schema 0 suffix to direct USDC withdrawals and vault
+batch payouts on Base or Base Sepolia. A batch is one transaction. Internal tips,
+demo actions and incoming deposits are not tagged by this integration.
 
-### 7.5 Projection (assumptions stated, not a forecast)
+Verify the final input of a confirmed Sepolia payout against the assigned code.
+For mainnet, check the receipt in Base Dashboard and record its transaction hash,
+date and network. Report the measured period, distinct active users, repeat
+usage and settled withdrawals separately. Exclude test accounts and simulated
+activity. Never present a demo balance, a testnet transfer or a projected fee
+as evidence of mainnet traction. The contracts have no external audit on record.
+
+### 7.5 Illustrative scenarios
 
 Let `D` be monthly deposit volume, `w` the share of deposits that eventually exits,
 `V` monthly internal volume (tips + stakes + trades + content), `S` monthly
@@ -521,7 +551,7 @@ subscription revenue.
 - **With the levers in §7.2 at a 0.5% platform cut on internal volume:**
   `revenue = D × w × 0.01 + V × 0.005 + S`.
 
-| Scenario (assumed) | D | w | V | S | Today | With levers |
+| Scenario (assumed) | D | w | V | S | Current fee model | With levers |
 | --- | --- | --- | --- | --- | --- | --- |
 | Small community | 10,000 | 0.5 | 40,000 | 500 | **50** | **750** |
 | Several communities | 100,000 | 0.5 | 400,000 | 5,000 | **500** | **7,500** |
@@ -537,27 +567,26 @@ AI provider spend (the agent's LLM budget alone defaults to 5 USD/day), hosting,
 Cloudflare, and maintainer time. A subscription tier priced below the marginal cost
 of its own AI answers and gas is a loss, which is why §7.3 charges for exactly those.
 
-### 7.6 Why grants come first
+### 7.6 Proposed use of grant funding
 
-Subscription revenue needs users; users need a mainnet launch; a mainnet launch
-needs the G1 safety work and a hosted origin. Grants are the only lever that pays
-for that work **before** there are users, and Base's builder grants are explicitly
-retroactive — they reward shipped code, which is what this repository already is.
-The order is: **grant → G1 safety → mainnet → distribution → subscriptions →
-protocol fees.**
+A grant could fund an independent review of custody and withdrawals, monitored
+hosting and a recovery exercise. The first milestone is a reproducible Sepolia
+pilot with transaction links, a ledger reconciliation and a check of Builder
+Code attribution. A mainnet pilot depends on the safety work in §6. Funding and
+eligibility remain unconfirmed.
 
 ## 8. Risks and honest limitations
 
-- **Custody.** The hot wallet is custodial by design. A key compromise is a loss of
-  user funds; the mitigations are the multisig-owned vault, the separate relayer
-  role and the rolling 24 h spend cap, not a promise that the operator cannot move
-  money. The vault's ownership transfer has no enforced delay (§6, G1).
+- **Custody.** The hot wallet is custodial by design. Key compromise puts user
+  funds at risk. The optional vault separates owner and relayer roles and has a
+  daily spending cap. The owner can change that cap. Multisig ownership remains
+  a proposed deployment step, and the contract enforces no transfer delay (§6, G1).
 - **Resolution.** Without `ORACLE_PRIVATE_KEY`, on-chain resolution falls back to
   the operator key. That is a trusted resolution path, and the docs are gated to
   keep saying so.
-- **Demo reserves are negative.** The seeded demo database shows liabilities above
-  reserves. That is an artifact of demonstration data, and it is published rather
-  than hidden — but it must never be quoted as the product's financial state.
+- **Demo balances.** `web/static/app.js` supplies sample reserves and liabilities
+  to the preview. An assessment of solvency requires an actual ledger and
+  corresponding on-chain balances measured at the same point in time.
 - **Regulatory.** Prediction markets and paid content are regulated differently per
   jurisdiction; a mainnet launch needs a legal position, not only a technical one.
 - **Single maintainer.** The bus factor is one. The gates, the docs and the backup
@@ -592,19 +621,19 @@ Lines of code: every file `git ls-files` reports with one of `.py .sol .js .css
 .html .sh .ps1`, counted as `len(splitlines())` and grouped by top-level directory
 — so the vendored `contracts/lib/` (a `.gitkeep` in git) never enters, and neither
 does a scratch file `.gitignore` keeps out of the clone. Measured this way the tree
-is **85,292** lines: tests 41,268 · bot 20,822 · web 12,771 · scripts 2,907 ·
-contracts 2,649 · agent 1,636 · alembic 1,462 · deploy 1,373 · functions 348 ·
+is **87,811** lines: tests 42,728 · bot 21,195 · web 12,892 · scripts 2,963 ·
+contracts 2,649 · agent 1,636 · alembic 1,548 · deploy 1,786 · functions 358 ·
 script 56 (the one Foundry deploy script at the repository root).
 
-Live configuration is published by the origin itself: `GET /api/info` (chain,
-addresses, fees, limits, feature flags), `GET /api/health` (scanner lag, database),
-`GET /api/solvency` (reserves against the six liability categories).
+On a configured backend, inspect `GET /api/info` for network settings and limits,
+`GET /api/health` for scanner lag and database status, and `GET /api/solvency`
+for reserves and liabilities. The public static build provides none of these APIs.
 
 ## Sources
 
 External program figures, retrieved 2026-11-13:
 
-- [Base Builder Grants — application portal](https://gitcoin.co/apps/base-builder-grants) — retroactive, ETH-denominated, operated by the Base team at Coinbase, typically 1–5 ETH, for shipped work.
+- [Base Builder Grant Program](https://docs.base.org/get-started/builders) and [Builder Codes](https://docs.base.org/specifications/builder-codes/overview), checked 2026-12-23.
 - [Base Ecosystem Fund — Base documentation](https://docs.base.org/get-started/base-ecosystem-fund) — pre-seed and seed, with Coinbase Ventures; focus areas include trading, payments and AI agents.
 - [Base Batches — Base documentation](https://docs.base.org/get-started/base-batches.md) — 8-week virtual program, $100,000 investment.
 - [Base funding ladder — base.org](https://www.base.org/ecosystem-fund) — Batches → Ecosystem Fund → Coinbase Ventures → Echo → Sonar → Coinbase listing.

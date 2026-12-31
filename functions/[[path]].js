@@ -244,6 +244,16 @@ export async function onRequest(context) {
   const { pathname, search, host } = new URL(request.url);
   const reads = request.method === 'GET' || request.method === 'HEAD';
 
+  // Explicit read-only demo, independent of the upstream health check.
+  if (reads && (request.headers.get('accept') || '').includes('text/html')) {
+    if (pathname === '/demo') return Response.redirect(new URL('/?demo=1', request.url), 302);
+    if (new URL(request.url).searchParams.get('demo') === '1'
+        && ['/', '/app', '/app.html'].includes(pathname)) {
+      const page = await previewPage(env, request, pathname === '/' ? '/index.html' : '/app.html');
+      if (page) return page;
+    }
+  }
+
   if (reads && ASSET.test(pathname)) {
     const asset = await env.ASSETS.fetch(request);
     // A miss is not always a 404. Measured on this deployment: a stylesheet the

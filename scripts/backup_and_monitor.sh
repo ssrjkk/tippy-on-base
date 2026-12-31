@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Backup with verification + offsite sync + alerting
-# Usage: ./scripts/backup_and_monitor.sh [backup_dir]
-# Cron: 0 */6 * * * /path/to/scripts/backup_and_monitor.sh >> /var/log/tippy-backup.log 2>&1
+# Usage: bash scripts/backup_and_monitor.sh [--compose] [backup_dir]
+# Cron: 0 */6 * * * bash /path/to/scripts/backup_and_monitor.sh --compose >> /var/log/tippy-backup.log 2>&1
 #
-# Required env: DATABASE_URL, optional: BACKUP_REMOTE (rsync target), ALERT_WEBHOOK
+# DATABASE_URL for native pg_dump. Optional env: BACKUP_REMOTE, ALERT_WEBHOOK.
 
 set -euo pipefail
+umask 077
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
@@ -13,10 +14,19 @@ PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 # shellcheck source=./pg_env.sh
 source "$SCRIPT_DIR/pg_env.sh"
 
-if [ -f "$PROJECT_ROOT/.env" ]; then
-    set -a
-    source "$PROJECT_ROOT/.env"
-    set +a
+if [[ "${1:-}" == --compose ]]; then
+    shift
+    # The stack exposes no host port. Run the matching client inside db.
+    dump=(docker compose --project-directory "$PROJECT_ROOT" exec -T db pg_dump -U tippy -d tippy)
+else
+    pg_default DATABASE_URL
+    pg_default BACKUP_REMOTE
+    pg_default ALERT_WEBHOOK
+    if [ -z "${DATABASE_URL:-}" ]; then
+        echo "ERROR: DATABASE_URL not set" >&2
+        exit 1
+    fi
+    dump=(pg_dump -d "$DATABASE_URL")
 fi
 
 BACKUP_DIR="${1:-$PROJECT_ROOT/backups}"
@@ -24,11 +34,6 @@ TIMESTAMP=$(date +%Y%m%d_%H%M%S)
 BACKUP_FILE="$BACKUP_DIR/tipbot_${TIMESTAMP}.sql.gz"
 RETENTION_DAYS=30
 RETENTION_COUNT=14
-
-if [ -z "${DATABASE_URL:-}" ]; then
-    echo "ERROR: DATABASE_URL not set"
-    exit 1
-fi
 
 mkdir -p "$BACKUP_DIR"
 
@@ -44,12 +49,12 @@ alert() {
 
 echo "[$(date -Iseconds)] Starting backup to $BACKUP_FILE..."
 
-if ! pg_path_probe pg_dump; then
+if [[ "${dump[0]}" == pg_dump ]] && ! pg_path_probe pg_dump; then
     alert "pg_dump is not on PATH and no PostgreSQL install was found"
     exit 1
 fi
 
-if ! pg_dump -d "$DATABASE_URL" \
+if ! "${dump[@]}" \
     --clean --if-exists --no-owner --no-privileges --schema=public \
     | gzip > "$BACKUP_FILE"; then
     rm -f "$BACKUP_FILE"
@@ -69,8 +74,20 @@ if ! pg_archive_is_real "$BACKUP_FILE"; then
     exit 1
 fi
 
-USER_DATA_LINES=$(gunzip -c "$BACKUP_FILE" | { grep -c "^COPY public.users\|^INSERT INTO public.users"; } || true)
-echo "[$(date -Iseconds)] Verification passed. users rows in the dump: ${USER_DATA_LINES:-0}"
+# Plain pg_dump uses one COPY header for the whole table, even when empty.
+if ! USER_DATA_LINES=$(gunzip -c "$BACKUP_FILE" | awk '
+    { sub(/\r$/, "") }
+    copying && $0 == "\\." { copying = 0; next }
+    copying { if (users) rows++; next }
+    /^COPY / { copying = 1; users = ($2 == "public.users"); next }
+    /^INSERT INTO public\.users / { rows++ }
+    END { if (copying) exit 1; print rows + 0 }
+'); then
+    rm -f "$BACKUP_FILE"
+    alert "Backup failed: could not read table data from $BACKUP_FILE"
+    exit 1
+fi
+echo "[$(date -Iseconds)] Verification passed. users rows in the dump: $USER_DATA_LINES"
 
 if [ -n "${BACKUP_REMOTE:-}" ]; then
     echo "[$(date -Iseconds)] Syncing to remote: $BACKUP_REMOTE"

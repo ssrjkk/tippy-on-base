@@ -159,7 +159,6 @@ router.message.register(cmd_subscriptions, Command('subscriptions'))
 router.message.register(cmd_cancel_sub, Command('cancelsub'))
 router.message.register(cmd_create_token, Command('createtoken'))
 router.message.register(cmd_buy_token, Command('buytoken'))
-router.message.register(cmd_claim_dividends, Command('claim'))
 
 # IMPORTANT: the filter-less catch-all `_index_message` must be registered AFTER
 # every command handler — aiogram stops on the first matching handler, so a
@@ -256,6 +255,7 @@ __all__ = [
     "cmd_broadcast",
     "cmd_cancel",
     "cmd_claim",
+    "cmd_claim_dividends",
     "cmd_confirm",
     "cmd_deposit",
     "cmd_donate",

@@ -14,6 +14,7 @@ from decimal import ROUND_CEILING, Decimal
 
 from eth_account.messages import encode_defunct
 from eth_typing import ChecksumAddress
+from hexbytes import HexBytes
 from web3 import Web3
 
 from . import config, i18n
@@ -131,16 +132,24 @@ def hot_wallet() -> ChecksumAddress:
     return HOT_WALLET
 
 
-def _hot_balance_sync() -> float:
+def balance_micro(balance: Decimal | float) -> int:
+    """Keep USDC comparisons exact, rejecting invalid provider responses."""
+    value = Decimal(str(balance)).scaleb(config.USDC_DECIMALS)
+    if not value.is_finite() or value < 0 or value != value.to_integral_value():
+        raise ValueError("Invalid USDC balance")
+    return int(value)
+
+
+def _hot_balance_sync() -> Decimal:
     try:
         micro = usdc.functions.balanceOf(HOT_WALLET).call()
     except Exception:
         # Fallback: try all providers
         micro = _rpc_call(lambda c: c.functions.balanceOf(HOT_WALLET).call())
-    return micro / 10**config.USDC_DECIMALS
+    return Decimal(micro).scaleb(-config.USDC_DECIMALS)
 
 
-async def hot_balance() -> float:
+async def hot_balance() -> Decimal:
     """Async: hot-wallet USDC balance (off the event loop)."""
     return await asyncio.to_thread(_hot_balance_sync)
 
@@ -187,7 +196,7 @@ async def tx_info(tx_hash: str) -> dict | None:
     return await asyncio.to_thread(_tx_info_sync, tx_hash)
 
 
-def _vault_balance_sync() -> float | None:
+def _vault_balance_sync() -> Decimal | None:
     """On-chain USDC held by the TipBotVault treasury, or None if not deployed.
 
     This is the on-chain proof-of-reserves: anyone can re-verify it directly
@@ -199,10 +208,10 @@ def _vault_balance_sync() -> float | None:
         micro = usdc.functions.balanceOf(Web3.to_checksum_address(config.VAULT_ADDRESS)).call()
     except Exception:
         micro = _rpc_call(lambda c: c.functions.balanceOf(Web3.to_checksum_address(config.VAULT_ADDRESS)).call())
-    return micro / 10**config.USDC_DECIMALS
+    return Decimal(micro).scaleb(-config.USDC_DECIMALS)
 
 
-async def vault_balance() -> float | None:
+async def vault_balance() -> Decimal | None:
     """Async: on-chain vault balance (off the event loop)."""
     return await asyncio.to_thread(_vault_balance_sync)
 
@@ -226,7 +235,29 @@ async def receive_pool_balance() -> float:
     return await asyncio.to_thread(_receive_pool_balance_sync)
 
 
-def _scan_deposits(from_block: int, to_block: int) -> list[dict]:
+def _check_settlement_chain(provider: Web3) -> None:
+    """Use the configured network for deposit and withdrawal evidence."""
+    expected = config.EXPECTED_CHAIN_ID
+    if expected:
+        actual = provider.eth.chain_id
+        if actual != expected:
+            raise RuntimeError(f"settlement RPC is on chain {actual}, expected {expected} (EXPECTED_CHAIN_ID)")
+
+
+def _deposit_height() -> int:
+    _check_settlement_chain(w3)
+    head = w3.eth.block_number
+    if type(head) is not int or head < 1:
+        raise RuntimeError("invalid deposit head")
+    # A manual claim can observe a rollback before the watcher does.
+    last = ledger.last_block()
+    if head < last:
+        log.warning("Deposit chain rolled back from %s to %s", last, head)
+        ledger.rewind_deposit_scan(head, head - config.DEPOSIT_CONFIRM_BLOCKS)
+    return head
+
+
+def _scan_deposits(from_block: int, to_block: int, *, min_head: int | None = None) -> list[dict]:
     """Return incoming USDC transfers to the hot wallet.
 
     Tries the primary RPC first; on failure, falls back to BASE_RPC_FALLBACK_URLS
@@ -240,43 +271,94 @@ def _scan_deposits(from_block: int, to_block: int) -> list[dict]:
         "topics": [_transfer_topic, None, f"0x{'0'*24}{HOT_WALLET[2:].lower()}"],
     }
     last_err = None
-    providers = [w3] + [
-        Web3(Web3.HTTPProvider(url, request_kwargs={"timeout": config.RPC_TIMEOUT_SECONDS}))
-        for url in _RPC_FALLBACKS
-    ]
-    for provider in providers:
+    # The sweep validates the primary before reading its height. Validate
+    # alternatives before trusting even an empty log result.
+    for url in (None, *_RPC_FALLBACKS):
         try:
+            provider = w3 if url is None else _make_w3(url)
+            if url is not None:
+                _check_settlement_chain(provider)
+                if provider.eth.block_number < (min_head or to_block):
+                    raise RuntimeError("deposit fallback is behind the scan head")
             logs = provider.eth.get_logs(filter_params)
-            break
+            return _decode_deposits(logs, from_block, to_block)
         except Exception as e:
+            # A healthy fallback must supply the entire chunk at the same depth.
             last_err = e
-            continue
-    else:
-        raise RuntimeError(f"all RPC providers failed for get_logs: {last_err}")
-    out = []
+    raise RuntimeError(f"all RPC providers failed for get_logs: {last_err}") from last_err
+
+
+def _decode_deposits(logs, from_block: int, to_block: int) -> list[dict]:
+    """Reject incomplete chunks before a checkpoint can skip any transfer."""
+    groups = {}
+    seen = {}
     for entry in logs:
         try:
             event = usdc.events.Transfer().process_log(entry)
-        except Exception as e:
-            # A log this node said is a Transfer and that will not decode is a
-            # deposit that will never be credited. Silent here means the user's
-            # money sits in the hot wallet with no row anywhere saying so.
-            log.error("USDC Transfer log of tx %s in block %s will not decode — "
-                      "deposit not credited: %s",
-                      entry.get("transactionHash", "?"), entry.get("blockNumber", "?"), e)
+            args = event["args"]
+            block = entry["blockNumber"]
+            tx_hash = HexBytes(entry["transactionHash"])
+            block_hash = HexBytes(entry["blockHash"])
+            index = entry["logIndex"]
+            if (entry.get("removed", False) is not False
+                    or len(block_hash) != 32 or type(index) is not int or index < 0
+                    or type(block) is not int or not max(1, from_block) <= block <= to_block
+                    or len(tx_hash) != 32 or entry["address"].lower() != USDC.lower()
+                    or args["to"].lower() != HOT_WALLET.lower()):
+                raise ValueError("inconsistent transfer evidence")
+        except Exception as exc:
+            raise ValueError(f"Invalid USDC Transfer in blocks {from_block}..{to_block}: {exc}") from exc
+        if args["from"].lower() in (EDGE_1.lower(), "0x" + "0" * 40) or args["value"] == 0:
             continue
-        args = event["args"]
-        if args["from"].lower() == EDGE_1.lower():
-            continue  # skip mints
-        out.append(
-            {
-                "sender": args["from"],
-                "amount_micro": args["value"],
-                "tx_hash": ("0x" + entry["transactionHash"].hex()) if isinstance(entry["transactionHash"], bytes) else entry["transactionHash"],
-                "block": int(entry.get("blockNumber") or 0),
-            }
-        )
-    return out
+        # A hash can contain several transfers. Sum only distinct indices,
+        # and never let one sender claim another sender's money by hash.
+        tx = Web3.to_hex(tx_hash)
+        key = (tx, index)
+        evidence = (block, block_hash, args["from"].lower(), args["value"])
+        if key in seen:
+            if seen[key] != evidence:
+                raise ValueError(f"Conflicting Transfer logs for {tx} at index {index}")
+            continue
+        seen[key] = evidence
+        dep = groups.setdefault(tx, {
+            "sender": args["from"], "amount_micro": 0, "tx_hash": tx,
+            "block": block, "block_hash": Web3.to_hex(block_hash), "ambiguous": False,
+        })
+        if dep["block"] != block or dep["block_hash"] != Web3.to_hex(block_hash):
+            raise ValueError(f"Conflicting deposit blocks for {tx}")
+        if dep["sender"].lower() != args["from"].lower():
+            dep["ambiguous"] = True
+        dep["amount_micro"] += args["value"]
+    return list(groups.values())
+
+
+def _canonical_block(height: int):
+    """Anchor even fallback logs and receipts to the primary chain by height."""
+    if type(height) is not int or height < 1:
+        raise ValueError("invalid settlement block height")
+    block = w3.eth.get_block(height)
+    if (type(block["number"]) is not int or block["number"] != height
+            or not isinstance(block["hash"], (bytes, str))
+            or len(HexBytes(block["hash"])) != 32 or not any(HexBytes(block["hash"]))):
+        raise RuntimeError(f"Invalid canonical block header at {height}")
+    return block
+
+
+def _reconcile_deposits(start: int, end: int, deposits: list[dict]) -> None:
+    """Validate the whole chunk before orphaning rows or accepting new credits."""
+    observed = [dep["tx_hash"] for dep in deposits]
+    missing = ledger.missing_deposits(start, end, observed) if start <= end else []
+    heights = {row["block"] for row in deposits} | {row["block"] for row in missing}
+    headers = {n: Web3.to_hex(HexBytes(_canonical_block(n)["hash"])) for n in heights}
+    for dep in deposits:
+        if headers[dep["block"]] != dep["block_hash"]:
+            raise RuntimeError(f"Deposit no longer canonical at block {dep['block']}")
+    for row in missing:
+        if headers[row["block"]] == row["block_hash"]:
+            # Absence in an unchanged block means the log response was incomplete.
+            raise RuntimeError(f"Missing deposit in unchanged block {row['block']}")
+    for row in missing:
+        ledger.mark_deposit_orphaned(row["tx_hash"], row["block_hash"])
 
 
 def _recover_signer_sync(message: str, signature: str) -> str:
@@ -298,64 +380,42 @@ def withdraw_fee(amount_micro: int) -> int:
 
 
 def _poll_deposits_sync() -> list[dict]:
-    """One sweep: record new deposits; auto-credit ones from linked wallets.
+    """Record incoming transfers and return newly credited deposits for notification.
 
-    Returns a list of newly credited deposits so the caller can notify users:
-    [{"tg_id", "amount_micro", "tx_hash"}, ...].
-
-    - Cold start (no checkpoint): backfills DEPOSIT_SCAN_LOOKBACK_BLOCKS so
-      deposits that arrived during downtime are not missed.
-    - Steady state: the newest DEPOSIT_CONFIRM_BLOCKS are re-scanned on every
-      sweep, so a chain reorg can't make us skip a deposit.
-    - record_pending / claim_for_sender are idempotent (tx_hash PK, claimed=0),
-      so overlapping scans never double-credit.
+    Revisit the unconfirmed tail of the previous scan, including after
+    downtime. A transfer seen only on a discarded fork cannot mature by age.
     """
     credited: list[dict] = []
-    current = w3.eth.block_number
-    last = ledger.last_block()
-    if last == 0:
-        last = current - config.DEPOSIT_SCAN_LOOKBACK_BLOCKS
-    elif current < last:
-        # The chain rolled back below our checkpoint (reorg/new fork): if we
-        # kept scanning from `last` we'd skip any deposit that landed in the
-        # rolled-back window. Rewind to force a re-scan of the recent confirmed
-        # blocks; record_pending/claim_for_sender are idempotent so a re-scan
-        # can never double-credit.
-        log.warning("chain reorg detected: current=%s < last=%s; rewinding scan window", current, last)
-        last = current - 1
-    if current <= last:
-        return credited
-    start = max(1, min(last + 1, current - config.DEPOSIT_CONFIRM_BLOCKS))
-    # A deposit may only be credited after DEPOSIT_CONFIRM_BLOCKS confirmations:
-    # blocks newer than `cutoff` can still be reorged, and crediting a reorged
-    # deposit would mint funds out of thin air (nothing ever revokes a credit).
-    # record_pending stays immediate (idempotent, tx_hash PK) so an old deposit
-    # is always re-scanned in the confirm window and credited once mature.
+    current = _deposit_height()
     cutoff = current - config.DEPOSIT_CONFIRM_BLOCKS
-    # Public RPCs reject wide eth_getLogs ranges with 413, so walk the gap in
-    # bounded chunks, checkpointing after each one. Idempotency of
-    # record_pending makes re-scans safe.
-    max_end = current
-    swept = 0
-    while start <= max_end and swept < config.DEPOSIT_SCAN_MAX_CHUNKS_PER_SWEEP:
-        chunk_end = min(start + config.DEPOSIT_SCAN_CHUNK_BLOCKS - 1, max_end)
-        for dep in _scan_deposits(start, chunk_end):
+    last = ledger.last_block()
+    if not last:
+        start = max(1, current - config.DEPOSIT_SCAN_LOOKBACK_BLOCKS + 1)
+    elif current == last:
+        # A crash can land after checkpointing but before auto-claiming.
+        start = current + 1
+    else:
+        start = max(1, min(last + 1 - config.DEPOSIT_CONFIRM_BLOCKS, cutoff))
+
+    for _ in range(config.DEPOSIT_SCAN_MAX_CHUNKS_PER_SWEEP):
+        if start > current:
+            break
+        chunk_end = min(start + config.DEPOSIT_SCAN_CHUNK_BLOCKS - 1, current)
+        deposits = _scan_deposits(start, chunk_end, min_head=current)
+        _reconcile_deposits(start, min(chunk_end, cutoff), deposits)
+        for dep in deposits:
             if ledger.x402_paid(dep["tx_hash"]):
-                continue  # already credited via /api/x402 — never double-credit
-            # Record ONLY here. Crediting is done by the DB pass below: the log
-            # re-scan window covers only the newest DEPOSIT_CONFIRM_BLOCKS, and
-            # a deposit must be re-found while STILL inside that window to be
-            # credited from the log. Maturing is not correlated with the window,
-            # so driving it from the logs leaves deposits stuck pending.
-            ledger.record_pending(dep["tx_hash"], dep["sender"], dep["amount_micro"], int(dep.get("block", 0)) or None)
+                continue
+            if dep["ambiguous"]:
+                log.error("Multiple deposit senders for %s, held for reconciliation", dep["tx_hash"])
+            ledger.record_pending(
+                dep["tx_hash"], dep["sender"], dep["amount_micro"], dep["block"], cutoff=cutoff,
+                block_hash=dep["block_hash"], ambiguous=dep["ambiguous"],
+            )
         ledger.set_last_block(chunk_end)
         start = chunk_end + 1
-        swept += 1
-    # Credit every MATURED pending deposit each sweep, straight from the DB:
-    # pending_deposits carries the deposit block, so maturity (block <= cutoff)
-    # is decoupled from whether the deposit is still re-found in the log
-    # window. Pop each owner-linked sender; claim_for_sender is idempotent
-    # (claimed=0 arbiter + FOR UPDATE), so overlapping scans never double-credit.
+
+    # Unlinked confirmed deposits stay claimable after the scan moves on.
     for row in ledger.pending_matured(cutoff):
         owner = ledger.tg_id_of_address(row["sender"])
         if owner is None:
@@ -381,7 +441,7 @@ async def poll_deposits() -> list[dict]:
 async def deposit_cutoff() -> int | None:
     """Confirmed-deposit cutoff block: current height - DEPOSIT_CONFIRM_BLOCKS.
 
-    Returns None when the chain is unreachable — callers must then REFUSE to
+    Returns None for an unreachable or mismatched chain. Callers must REFUSE to
     credit (a deposit whose confirmation depth cannot be verified may still be
     reorged; crediting it would mint unbacked balance).
     """
@@ -390,67 +450,150 @@ async def deposit_cutoff() -> int | None:
         # the RPC synchronously, so it must be read INSIDE the worker thread
         # (a bare `to_thread(w3.eth.block_number)` would evaluate it on the
         # event loop and pass an int to to_thread).
-        current = await asyncio.to_thread(lambda: w3.eth.block_number)
+        current = await asyncio.to_thread(_deposit_height)
     except Exception:
         return None
     return current - config.DEPOSIT_CONFIRM_BLOCKS
 
 
-def _check_pending_withdrawn_sync() -> None:
-    """Refund withdrawals that never confirmed (stuck/replaced/reverted/crash).
+_DISTRIBUTED = Web3.keccak(text="Distributed(address,uint256)")
+_SKIPPED = Web3.keccak(text="DistributeSkipped(address,uint256)")
 
-    - status NULL (legacy rows) with a tx_hash were recorded after a successful
-      send -> mark done without a receipt check (never refund a paid tx).
-    - 'pending' with tx_hash=NULL = crash between debit-commit and send.
-    - 'pending' with a receipt status=0 (reverted) -> refund immediately.
-    - 'pending' with no receipt yet: refund only when the tx is unknown to every
-      node (dropped from the mempool). A tx still in the mempool past the stuck
-      timeout must NOT be refunded — it can still confirm, and a refund would
-      double-pay the user.
+
+def _event_address(topic) -> str:
+    word = HexBytes(topic)
+    if len(word) != 32 or any(word[:12]):
+        raise ValueError("invalid address topic")
+    return Web3.to_checksum_address(word[12:])
+
+
+def _event_amount(data) -> int:
+    word = HexBytes(data)
+    if len(word) != 32:
+        raise ValueError("invalid USDC amount")
+    return int.from_bytes(word, "big")
+
+
+def _payout_verdicts(tx_hash: str, receipt: dict, rows: list[dict]) -> dict[int, bool]:
+    """Validate the entire receipt before settling any row, including repeated destinations."""
+    expected_hash = HexBytes(tx_hash)
+    if len(expected_hash) != 32 or HexBytes(receipt["transactionHash"]) != expected_hash:
+        raise ValueError("receipt hash mismatch")
+    if type(receipt["status"]) is not int or receipt["status"] not in (0, 1):
+        raise ValueError("unknown receipt status")
+    # A revert on a discarded fork can be a success on the surviving chain.
+    # Require the same depth as deposits before releasing any reservation.
+    _check_settlement_chain(w3)
+    height = receipt["blockNumber"]
+    head = w3.eth.block_number
+    if type(height) is not int or height < 1 or type(head) is not int or head < 1:
+        raise ValueError("invalid payout block height")
+    if head - height < config.DEPOSIT_CONFIRM_BLOCKS:
+        return {}
+    block = _canonical_block(height)
+    block_hash = HexBytes(block["hash"])
+    index = receipt["transactionIndex"]
+    if (HexBytes(receipt["blockHash"]) != block_hash or type(index) is not int
+            or not 0 <= index < len(block["transactions"])
+            or HexBytes(block["transactions"][index]) != expected_hash):
+        raise ValueError("payout is not in the canonical block")
+    if Web3.to_checksum_address(receipt["from"]) != HOT_WALLET:
+        raise ValueError("unexpected withdrawal sender")
+    target = Web3.to_checksum_address(receipt["to"])
+    direct = target == USDC
+    if direct:
+        if len(rows) != 1:
+            raise ValueError("direct payout must have one withdrawal")
+        source = HOT_WALLET
+    elif config.VAULT_ADDRESS and target == Web3.to_checksum_address(config.VAULT_ADDRESS):
+        source = target
+    else:
+        raise ValueError("unexpected payout contract")
+
+    if receipt["status"] == 0:
+        if receipt["logs"] != []:
+            raise ValueError("reverted payout with inconsistent logs")
+        return {row["id"]: False for row in rows}
+
+    transfers = []
+    outcomes = []
+    last_index = -1
+    for event in receipt["logs"]:
+        if (event.get("removed", False) is not False or HexBytes(event["transactionHash"]) != expected_hash
+                or event["blockNumber"] != height or HexBytes(event["blockHash"]) != block_hash
+                or event["transactionIndex"] != index or type(event["logIndex"]) is not int
+                or event["logIndex"] <= last_index):
+            raise ValueError("removed, duplicate or unrelated log")
+        last_index = event["logIndex"]
+        emitter = Web3.to_checksum_address(event["address"])
+        topics = event["topics"]
+        if not topics:
+            continue
+        signature = HexBytes(topics[0])
+        if emitter == USDC and signature == HexBytes(_transfer_topic):
+            _, sender, receiver = topics
+            if _event_address(sender) == source:
+                transfers.append((_event_address(receiver), _event_amount(event["data"])))
+        elif not direct and emitter == target and signature in (_DISTRIBUTED, _SKIPPED):
+            _, receiver = topics
+            pair = (_event_address(receiver), _event_amount(event["data"]))
+            outcomes.append((pair, signature == _DISTRIBUTED))
+
+    expected = [(Web3.to_checksum_address(r["counterparty"]), int(r["amount"])) for r in rows]
+    if direct:
+        outcomes = [(expected[0], True)]
+    if [pair for pair, _ in outcomes] != expected or [pair for pair, paid in outcomes if paid] != transfers:
+        raise ValueError("payout events do not match the withdrawal list and USDC transfers")
+    return {row["id"]: paid for row, (_, paid) in zip(rows, outcomes, strict=True)}
+
+
+def _check_pending_withdrawn_sync() -> None:
+    """Keep any signed payout pending until its outcome can be established.
+
+    A missing hash after the timeout can be refunded atomically before send.
+    A signed transaction invisible to our RPCs can still be included later.
     """
     now = int(time.time())
+    verdicts = {}
     for row in ledger.pending_withdraws():
-        wd_id = int(row["id"])
-        amount_micro = int(row["amount"])
-        # One fee source for both refund paths: the debit record, never a
-        # recomputation under today's WITHDRAW_FEE_PCT.
-        total_micro = amount_micro + _row_fee_micro(row)
-        status = row["status"]
+        wd_id, tg_id = int(row["id"]), int(row["tg_id"])
         tx_hash = row["tx_hash"]
-        if status is None:
+        if row["status"] is None:
+            # Legacy rows were recorded only after a successful send.
             ledger.mark_withdraw_done(wd_id, tx_hash or "")
             continue
+        expired = now - int(row["created_at"]) > config.WITHDRAW_STUCK_TIMEOUT_SECONDS
         if tx_hash is None:
-            if now - int(row["created_at"]) > config.WITHDRAW_STUCK_TIMEOUT_SECONDS:
-                _refund_row(wd_id, int(row["tg_id"]), total_micro, "no hash past the stuck timeout")
+            if expired:
+                _refund_row(wd_id, tg_id, int(row["amount"]) + _row_fee_micro(row),
+                            "no hash past the stuck timeout")
             continue
-        try:
-            receipt = core.get_transaction_receipt(tx_hash, first=w3)
-        except Exception:
-            # RPC unreachable on every provider: we cannot determine the tx
-            # state. Do NOT refund — a successful on-chain tx would otherwise
-            # be double-paid (user keeps the funds and gets a refund). Leave
-            # the row pending; the next sweep re-checks once RPC recovers.
-            continue
-        if receipt is None:
-            if now - int(row["created_at"]) <= config.WITHDRAW_STUCK_TIMEOUT_SECONDS:
-                continue  # not timed out yet; keep waiting
-            # No receipt yet past the timeout. A missing receipt does NOT mean
-            # the tx is gone: it may still sit in the mempool and confirm later,
-            # and refunding such a tx would double-pay the user. Only refund
-            # when the tx hash is unknown to every node (dropped / never seen).
+        if tx_hash not in verdicts:
+            verdicts[tx_hash] = {}
             try:
-                live_tx = core.get_transaction(tx_hash, first=w3)
-            except Exception:
-                continue  # RPC down for get_transaction: keep pending, re-check later
-            if live_tx is not None:
-                continue  # still pending in the mempool — could still land
-            _refund_row(wd_id, int(row["tg_id"]), total_micro,
-                        "no receipt and no node has seen the tx")
-        elif bool(receipt.get("status")):
+                receipt = core.get_transaction_receipt(tx_hash, first=w3)
+            except Exception as exc:
+                log.warning("withdrawal %s receipt unavailable (%s)", wd_id, type(exc).__name__)
+                continue
+            if receipt is None:
+                if expired:
+                    log.warning("withdrawal %s still awaiting receipt for %s, reconcile before retry", wd_id, tx_hash)
+                continue
+            # Include completed siblings after a restart. The vault emits one
+            # outcome per recipient in the same order as the original batch.
+            rows = ledger.withdrawals_by_hash(tx_hash)
+            try:
+                verdicts[tx_hash] = _payout_verdicts(tx_hash, receipt, rows)
+            except Exception as exc:
+                # RPC failures during canonicality checks must leave every sibling pending.
+                log.error("withdrawal %s receipt unresolved for %s (%s)", wd_id, tx_hash, type(exc).__name__)
+                continue
+        paid = verdicts[tx_hash].get(wd_id)
+        if paid is True:
             ledger.mark_withdraw_done(wd_id, tx_hash)
-        else:
-            _refund_row(wd_id, int(row["tg_id"]), total_micro, "receipt says the tx failed")
+        elif paid is False:
+            _refund_row(wd_id, tg_id, int(row["amount"]) + _row_fee_micro(row),
+                        "reverted or skipped payout", expected_hash=tx_hash)
 
 
 async def check_pending_withdraws() -> None:
@@ -474,6 +617,21 @@ def _assert_send_chain() -> None:
         )
 
 
+def _attribute_withdrawal(tx: dict) -> None:
+    """Append ERC-8021 schema 0 only to the two known ABI withdrawal calls."""
+    if not config.BASE_BUILDER_CODE or tx["chainId"] not in (8453, 84532):
+        return
+    code = config.BASE_BUILDER_CODE.encode("ascii")
+    suffix = code + bytes((len(code), 0)) + bytes.fromhex("8021" * 8)
+    data = tx["data"]
+    payload = Web3.to_bytes(hexstr=data) if isinstance(data, str) else bytes(data)
+    tx["data"] = payload + suffix
+    # build_transaction estimated the original calldata. Estimate the final call
+    # without the old gas cap and retain any larger limit supplied by the builder.
+    call = {k: v for k, v in tx.items() if k != "gas"}
+    tx["gas"] = max(tx.get("gas", 0), w3.eth.estimate_gas(call))
+
+
 def _send_usdc_sync(to_address: str, amount_micro: int, wd_id: int | None = None) -> str:
     """Internal sync send USDC from hot wallet. Returns tx hash. Raises on failure.
 
@@ -494,7 +652,7 @@ def _send_usdc_sync(to_address: str, amount_micro: int, wd_id: int | None = None
         nonce = core.get_transaction_count(HOT_WALLET, first=w3)
         base_fee = core.get_latest_base_fee(first=w3)
         # Priority tip 0.01 gwei (Base's practical floor; 0.001 gwei can be too
-        # low and leave a withdrawal stuck until the watcher refunds it). The
+        # low and delay confirmation of the withdrawal). The
         # max fee leaves ~2x headroom over the current base fee so a short fee
         # spike right after building the tx doesn't orphan it.
         priority = w3.to_wei("0.01", "gwei")
@@ -510,6 +668,7 @@ def _send_usdc_sync(to_address: str, amount_micro: int, wd_id: int | None = None
                 "chainId": w3.eth.chain_id,
             }
         )
+        _attribute_withdrawal(tx)
         signed = acct.sign_transaction(tx)
         # Pre-compute the tx hash before broadcast: it is deterministically
         # derivable from the signed payload. If broadcast then throws (timeout,
@@ -522,7 +681,7 @@ def _send_usdc_sync(to_address: str, amount_micro: int, wd_id: int | None = None
             raw = core.send_raw_transaction(signed.raw_transaction, first=w3)
         except Exception:
             raise BroadcastUncertainError(tx_hash) from None
-        return "0x" + raw.hex()
+        return tx_hash if wd_id is not None else "0x" + raw.hex()
 
 
 async def send_usdc(to_address: str, amount_micro: int) -> str:
@@ -563,17 +722,19 @@ def _row_fee_micro(row: dict) -> int:
     return 0
 
 
-def _refund_row(wd_id: int, tg_id: int, total_micro: int, why: str) -> bool:
+def _refund_row(
+    wd_id: int, tg_id: int, total_micro: int, why: str, *, expected_hash: str | None = None
+) -> bool:
     """Refund a withdraw row and record whether the ledger actually moved money.
 
     `refund_withdraw` returns False when the row was already terminal, so a line
     that said "refunding" either way would tell an operator about a credit that
     never happened — the one fact a double-pay investigation turns on."""
-    applied = ledger.refund_withdraw(wd_id, tg_id, total_micro)
+    applied = ledger.refund_withdraw(wd_id, tg_id, total_micro, expected_hash=expected_hash)
     if applied:
         log.info("withdraw %s refunded (%s)", wd_id, why)
     else:
-        log.warning("withdraw %s was already terminal, nothing refunded (%s)", wd_id, why)
+        log.warning("withdraw %s changed state, nothing refunded (%s)", wd_id, why)
     return applied
 
 
@@ -630,6 +791,7 @@ def _send_vault_batch_sync(rows: list[dict]) -> str:
                 "chainId": w3.eth.chain_id,
             }
         )
+        _attribute_withdrawal(tx)
         signed = acct.sign_transaction(tx)
         tx_hash = "0x" + Web3.keccak(signed.raw_transaction).hex()
         # Persist the batch hash BEFORE broadcast: a post-broadcast DB failure
@@ -638,10 +800,10 @@ def _send_vault_batch_sync(rows: list[dict]) -> str:
         # of a landed batch).
         ledger.set_withdraw_batch_hash([int(r["id"]) for r in rows], tx_hash)
         try:
-            raw = core.send_raw_transaction(signed.raw_transaction, first=w3)
+            core.send_raw_transaction(signed.raw_transaction, first=w3)
         except Exception:
             raise BroadcastUncertainError(tx_hash) from None
-        return "0x" + raw.hex()
+        return tx_hash
 
 
 def _flush_direct(rows: list[dict]) -> dict:
@@ -649,29 +811,18 @@ def _flush_direct(rows: list[dict]) -> dict:
     sent = 0
     for r in rows:
         wd_id, to, amt = int(r["id"]), r["counterparty"], int(r["amount"])
-        # tx hash is pre-persisted by _send_usdc_sync BEFORE broadcast, so the
-        # only thing that may follow a broadcast is a DB write that can never
-        # route to a refund (a landed tx + refund = double-pay).
+        # Both an RPC acknowledgement and a timeout leave the precomputed
+        # hash pending. Only the receipt watcher can confirm or refund it.
         try:
-            tx_hash = _send_usdc_sync(to, amt, wd_id=wd_id)
+            _send_usdc_sync(to, amt, wd_id=wd_id)
         except BroadcastUncertainError:
-            # hash already persisted; the pending sweep settles it
-            sent += 1
-            continue
+            pass
         except Exception as e:
             log.warning("direct batch withdraw %s failed (%s)", wd_id, e)
             _refund_row(wd_id, int(r["tg_id"]), amt + _row_fee_micro(r),
                         "direct send raised")
             continue
-        try:
-            ledger.mark_withdraw_done(wd_id, tx_hash)
-            sent += 1
-        except Exception as e:
-            # Post-broadcast DB write failure: keep pending with the hash and
-            # let the pending-watcher's receipt gate settle it — refunding now
-            # would double-pay a tx already on the wire.
-            log.warning("direct batch withdraw %s broadcast but db failed (%s)", wd_id, e)
-            sent += 1
+        sent += 1
     return {"flushed": sent, "mode": "direct"}
 
 
@@ -684,6 +835,10 @@ def _flush_withdraw_batch_sync() -> dict:
     if not _batch_must_flush(queue, now):
         return {"flushed": 0, "mode": "waiting"}
 
+    # TipBotVault.MAX_BATCH_SIZE is a hard contract limit. Leave the tail
+    # queued for later sweeps instead of reverting or falling back to N sends.
+    if config.VAULT_ADDRESS:
+        queue = queue[:100]
     claimed = ledger.claim_withdraw_batch([int(r["id"]) for r in queue])
     if not claimed:
         return {"flushed": 0, "mode": "none"}
@@ -696,9 +851,6 @@ def _flush_withdraw_batch_sync() -> dict:
             # hash was persisted pre-broadcast inside _send_vault_batch_sync
             return {"flushed": len(claimed), "mode": "vault", "tx_hash": tx_hash}
         except BroadcastUncertainError as e:
-            # hash also already persisted pre-broadcast; keep the explicit set
-            # for robustness (idempotent)
-            ledger.set_withdraw_batch_hash(claimed, e.tx_hash)
             return {"flushed": len(claimed), "mode": "vault_uncertain", "tx_hash": e.tx_hash}
         except Exception as e:
             log.warning("vault batchDistribute failed (%s); %s", e,

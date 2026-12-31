@@ -11,13 +11,13 @@ Guarded by X402_ENABLED and X402_RECEIVE_ADDRESS being set.
 import asyncio
 import logging
 
+import psycopg
 from web3 import Web3
 
 from bot import config
 from bot.chain import transfers
 from bot.chain.network import eth_balance_sync
 from bot.chain.tokens import token_balance_sync
-from bot.ledger import async_ledger as ledger
 from bot.ledger import ledger as sync_ledger
 
 log = logging.getLogger("tipbot.x402_sweep")
@@ -48,6 +48,9 @@ def _sweep_one(invoice_id: str, pay_addr: str, pay_to: str) -> bool:
     base.assert_base_chain_sync()
     signer_key = _derive_private_key(invoice_id)
     derived_addr = Web3.to_checksum_address(pay_addr)
+
+    if w3.eth.account.from_key(signer_key).address != derived_addr:
+        raise RuntimeError("Invoice address does not match the configured signing key")
 
     # 1) Check USDC balance
     bal = token_balance_sync(derived_addr)
@@ -83,17 +86,29 @@ async def sweep_all_invoices() -> int:
     receive = config.X402_RECEIVE_ADDRESS.strip()
     if not receive:
         return 0
-    rows = await ledger.unswept_x402_invoices()
+    return await asyncio.to_thread(_sweep_locked, receive)
+
+
+def _sweep_locked(receive: str) -> int:
+    """Serialize the snapshot, sends and acknowledgements across processes.
+
+    Use a dedicated session. Returning a shared connection to its pool would
+    leave a session lock behind. Keep ownership in the same worker thread as
+    the synchronous sends, even if the awaiting coroutine gets cancelled.
+    """
     swept = 0
-    for row in rows:
-        try:
-            target = row.get("pay_to") or receive
-            ok = await asyncio.to_thread(
-                _sweep_one, row["invoice_id"], row["pay_addr"], target
-            )
-            if ok:
-                await ledger.mark_x402_invoice_swept(row["invoice_id"])
-                swept += 1
-        except Exception:
-            log.warning("x402 sweep failed for %s: %s", row["invoice_id"], exc_info=True)
+    with psycopg.connect(sync_ledger._conn._database, autocommit=True, connect_timeout=10) as guard:
+        locked = guard.execute("SELECT pg_try_advisory_lock(402, 1)").fetchone()[0]
+        if not locked:
+            return 0
+        for row in sync_ledger.unswept_x402_invoices():
+            invoice = row["invoice_id"]
+            try:
+                target = row.get("pay_to") or receive
+                if _sweep_one(invoice, row["pay_addr"], target) and sync_ledger.mark_x402_invoice_swept(
+                    invoice, row["settlements"]
+                ):
+                    swept += 1
+            except Exception:
+                log.warning("x402 sweep failed for %s", invoice, exc_info=True)
     return swept

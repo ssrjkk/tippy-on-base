@@ -848,6 +848,37 @@ def test_mini_withdraw_rejects_contract_destination(client, ledger, monkeypatch)
     assert "Это контракт, а не кошелёк" in r.json()["detail"]
 
 
+def test_mini_withdraw_address_probe_failure_and_change_never_debit(client, ledger, monkeypatch):
+    from bot import config
+    from bot.chain import network
+
+    async def unavailable(addr):
+        raise RuntimeError("provider detail must remain private")
+
+    _wallet(client, ledger, 10_000_000)
+    monkeypatch.setattr(network, "is_contract", unavailable)
+    assert _stage(client, config.USDC_ADDRESS, 5).status_code == 400
+    r = _stage(client, EOA, 5)
+    assert r.status_code == 503
+    assert "Деньги не списаны" in r.json()["detail"]
+    assert "provider detail" not in r.text
+    assert "X-Withdrawal-Confirmation" not in r.headers
+    assert not ledger._conn.execute("SELECT 1 FROM withdraw_confirmations").fetchone()
+
+    for probe, status in [(unavailable, 503), (_always_a_contract, 400)]:
+        monkeypatch.setattr(network, "is_contract", _never_a_contract)
+        token = _stage(client, EOA, 5).json()["token"]
+        monkeypatch.setattr(network, "is_contract", probe)
+        refusal = _confirm(client, token)
+        assert refusal.status_code == status
+        assert refusal.headers["X-Withdrawal-Confirmation"] == "closed"
+        replay = _confirm(client, token)
+        assert replay.status_code == 410
+        assert replay.headers["X-Withdrawal-Confirmation"] == "closed"
+        assert ledger.balance(TG_USER) == Decimal("10")
+        assert _queued_rows(ledger, TG_USER) == []
+
+
 def test_mini_withdraw_rejects_insufficient_balance(client, ledger):
     _wallet(client, ledger, 1_500_000)
     r = _stage(client, EOA, "1.5")

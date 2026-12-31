@@ -167,3 +167,94 @@ async def test_already_settled_noop():
         assert result == 0
         mock_ledger.finalize_x402_credit.assert_awaited_once()
         mock_ledger.release_x402_auth.assert_not_awaited()
+
+
+def test_reused_x402_invoice_tracks_settlements_not_credits_twice(ledger, monkeypatch):
+    """An old acknowledgement can retire only its own payments."""
+    address = "0x" + "ab" * 20
+    payer = "0x" + "cd" * 20
+    first, second, third = ("0x" + part * 32 for part in ("11", "22", "33"))
+    quote = 5_000_000
+    nonce = "auth:" + "bb" * 32
+    import asyncio
+
+    from web import x402
+
+    # Re-issuing an existing quote after a seed rotation must not expose
+    # an address missing from the sweep registry.
+    with monkeypatch.context() as rotation:
+        rotation.setattr(x402, "_invoice_id", lambda *args: "tip")
+        rotation.setattr(x402, "_derive_invoice_address", lambda *_: address)
+        assert asyncio.run(x402._resolve_invoice(777, quote, "tip", "", None)) == ("tip", address)
+        rotation.setattr(x402, "_derive_invoice_address", lambda *_: "0x" + "12" * 20)
+        assert asyncio.run(x402._resolve_invoice(777, quote, "tip", "", None)) is None
+    with monkeypatch.context() as fault:
+        fault.setattr(ledger, "_queue_x402_sweep", MagicMock(side_effect=RuntimeError("queue failed")))
+        with pytest.raises(RuntimeError, match="queue failed"):
+            ledger.credit_x402(777, first, quote, payer, address)
+    assert not ledger.x402_paid(first)
+    assert ledger.total_liabilities() == 0
+    assert ledger.credit_x402(777, first, quote, payer, address.upper())
+    assert not ledger.credit_x402(777, first, quote, payer, address)
+    assert ledger.total_liabilities() == quote
+    assert ledger.mark_x402_invoice_swept("tip", [first])
+    assert ledger.total_liabilities() == quote
+    assert ledger.x402_unswept_credit_total() == 0
+
+    assert ledger.credit_x402(777, second, quote, payer, address)
+    assert ledger.reserve_x402_auth(nonce, 777, quote, payer, address)
+    assert ledger.x402_unswept_credit_total() == quote
+    [snapshot] = ledger.unswept_x402_invoices()
+    assert snapshot["settlements"] == [second]
+    assert ledger.finalize_x402_credit(nonce, third, 777, quote, payer, address)
+    assert ledger.x402_unswept_credit_total() == 2 * quote
+    assert ledger.mark_x402_invoice_swept("tip", snapshot["settlements"])
+    assert not ledger.mark_x402_invoice_swept("tip", snapshot["settlements"])
+    assert ledger.x402_invoice_by_addr(address)["swept_at"] is None
+    [remaining] = ledger.unswept_x402_invoices()
+    assert remaining["settlements"] == [third]
+    assert ledger.x402_unswept_credit_total() == quote
+    assert ledger.mark_x402_invoice_swept("tip", [third])
+    assert ledger.x402_invoice_by_addr(address)["swept_at"] is not None
+    assert ledger.total_liabilities() == 3 * quote
+
+
+def test_x402_workers_exclude_each_other_during_paywall_sweep(ledger, monkeypatch):
+    """Hold the real PG guard while another worker runs and a new sale lands."""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from bot import x402_sweep
+
+    owner, price = 777, 5_000_000
+    address = "0x" + "ab" * 20
+    target = "0x" + "cd" * 20
+    first, second = ("0x" + part * 32 for part in ("11", "22"))
+    ledger.ensure_user(owner, "owner")
+    item = ledger.create_paywall(owner, "Report", price, "content")
+    assert ledger.create_x402_invoice("sale", address, owner, price, "paywall", str(item))
+    assert ledger.x402_paywall_purchase(owner, item, first, price, "payer", address) == "ok"
+    monkeypatch.setattr(x402_sweep, "sync_ledger", ledger)
+    started, finish = Event(), Event()
+
+    def hold(invoice_id, pay_addr, pay_to):
+        started.set()
+        return finish.wait(10)
+
+    send = MagicMock(side_effect=hold)
+    monkeypatch.setattr(x402_sweep, "_sweep_one", send)
+    with ThreadPoolExecutor(max_workers=1) as workers:
+        job = workers.submit(x402_sweep._sweep_locked, target)
+        try:
+            assert started.wait(5)
+            assert x402_sweep._sweep_locked(target) == 0
+            assert ledger.x402_paywall_purchase(owner, item, second, price, "payer", address) == "ok"
+        finally:
+            finish.set()
+        assert job.result(timeout=5) == 1
+    send.assert_called_once_with("sale", address, target)
+    [waiting] = ledger.unswept_x402_invoices()
+    assert waiting["settlements"] == [second]
+    assert x402_sweep._sweep_locked(target) == 1
+    assert not ledger.unswept_x402_invoices()
+    assert ledger.total_liabilities() == 2 * price

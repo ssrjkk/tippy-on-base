@@ -27,10 +27,14 @@ async def _make_token(registry, name="Test Token", symbol="TST"):
     )
 
 
-async def test_create_and_token_info(tmp_path, ledger):
+async def test_create_and_token_info(tmp_path, ledger, monkeypatch):
     from bot.creator_tokens import CreatorTokenRegistry
 
     registry = CreatorTokenRegistry(tmp_path)
+    # Two creation requests in one second must not overwrite each other.
+    from types import SimpleNamespace
+
+    monkeypatch.setattr("bot.creator_tokens.time", SimpleNamespace(time=lambda: 1700000000))
     token = await _make_token(registry)
 
     assert token.token_id.startswith(f"ct_{CREATOR}_")
@@ -48,6 +52,9 @@ async def test_create_and_token_info(tmp_path, ledger):
     assert [t.token_id for t in tokens] == [token.token_id]
     assert tokens[0].symbol == "TST"
     assert await registry.list_creator_tokens(999) == []
+    second = await _make_token(registry, "Another", "NEW")
+    assert second.token_id != token.token_id
+    assert (await registry.get_token_info(token.token_id))["symbol"] == "TST"
 
 
 async def test_buy_updates_holder_and_cost(tmp_path, ledger):
@@ -311,7 +318,7 @@ async def test_dividend_without_holders(tmp_path, ledger):
     assert await registry.distribute_dividend("missing", 5_000_000) is None
 
 
-async def test_claim_flow(tmp_path, ledger):
+async def test_claim_flow(tmp_path, ledger, monkeypatch):
     from bot.creator_tokens import CreatorTokenRegistry
 
     ledger.credit(BUYER_A, 200_000_000, "deposit")
@@ -320,9 +327,23 @@ async def test_claim_flow(tmp_path, ledger):
     await registry.buy_tokens(token.token_id, BUYER_A, 400)
 
     assert await registry.claim_dividends(token.token_id, BUYER_A) == 0
-
+    previous = ledger.total_liabilities()
     await registry.distribute_dividend(token.token_id, 5_000_000)
+    assert ledger.total_liabilities() == previous + 5_000_000
+    before = ledger.balance(BUYER_A)
+    credit = ledger.credit
+
+    def interrupted_credit(*args, **kwargs):
+        credit(*args, **kwargs)
+        raise RuntimeError("interrupted before commit")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ledger, "credit", interrupted_credit)
+        with pytest.raises(RuntimeError, match="interrupted before commit"):
+            await registry.claim_dividends(token.token_id, BUYER_A)
+    assert ledger.balance(BUYER_A) == before
     claimed = await registry.claim_dividends(token.token_id, BUYER_A)
+    assert ledger.total_liabilities() == previous + 5_000_000
     assert claimed == 5_000_000  # sole holder: 400/400 tokens
 
     info = await registry.get_holder_info(token.token_id, BUYER_A)
@@ -333,6 +354,7 @@ async def test_claim_flow(tmp_path, ledger):
     assert await registry.claim_dividends(token.token_id, BUYER_A) == 0
     assert await registry.claim_dividends(token.token_id, BUYER_B) == 0
     assert await registry.claim_dividends("missing", BUYER_A) == 0
+    assert ledger.balance(BUYER_A) == before + Decimal("5")
 
 
 async def test_state_survives_new_registry_instance(tmp_path, ledger):

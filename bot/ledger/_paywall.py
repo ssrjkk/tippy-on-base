@@ -160,7 +160,7 @@ class LedgerPaywallMixin:
         as a tip or as this purchase). The tx hash stays the PK of
         x402_payments, so the deposit scanner can never double-credit it.
         """
-        with self._lock:
+        with self._lock, self._x402_write():
             cur = self._conn.execute(
                 "INSERT INTO x402_payments (tx_hash, recipient_tg, amount_micro, sender, pay_to) "
                 "VALUES (%s, %s, %s, %s, %s) ON CONFLICT (tx_hash) DO NOTHING",
@@ -189,6 +189,7 @@ class LedgerPaywallMixin:
                 "VALUES ('paywall_earn', %s, %s, %s, %s)",
                 (owner_tg, str(item_id), amount_micro, tx_hash),
             )
+            self._queue_x402_sweep(tx_hash)
             self._conn.commit()
             return "ok"
 

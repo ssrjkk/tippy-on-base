@@ -13,18 +13,15 @@ still fires instead of going quiet. Values are refilled at most every
 `_CACHE_TTL` seconds — without that, a 15 s scrape would drive four aggregate
 queries and an on-chain balance read every interval.
 
-The reserves line is the hot wallet, or the vault when `VAULT_ADDRESS` is set. It
-does NOT count the two in-flight x402 legs that `bot/solvency.py` adds to its own
-reserves (unswept booked credit, still parked on the per-invoice derived address,
-and the receive pool the sweep has not drained), so a delayed sweep can make this
-gauge read short while the canary that alerts the owner stays quiet. `/api/solvency`
-carries the same narrower definition.
+The API, alert watcher and metrics compare the same treasury in integer
+micro-units. Unconsolidated invoices are not evidence of spendable reserves.
 """
 
 import time
 from decimal import Decimal
 
 from bot import base, config
+from bot.base import balance_micro
 from bot.ledger import async_ledger as ledger
 
 _MICRO = 10 ** config.USDC_DECIMALS
@@ -48,6 +45,7 @@ async def collect_metrics() -> str:
         liabilities = await ledger.total_liabilities()
         m["liabilities_usdc"] = float(Decimal(liabilities) / Decimal(_MICRO))
     except Exception:
+        liabilities = -1
         m["liabilities_usdc"] = -1
 
     try:
@@ -56,16 +54,13 @@ async def collect_metrics() -> str:
             reserves = await base.vault_balance()
         else:
             reserves = await base.hot_balance()
-        # base.hot_balance()/vault_balance() already return human USDC floats;
-        # do NOT divide by _MICRO again (old code made solvent always false).
-        m["reserves_usdc"] = reserves if reserves is not None else -1
+        held = balance_micro(reserves) if reserves is not None else -1
+        m["reserves_usdc"] = held / _MICRO if held >= 0 else -1
     except Exception:
+        held = -1
         m["reserves_usdc"] = -1
 
-    m["solvent"] = 1 if (
-        m["reserves_usdc"] >= 0 and m["liabilities_usdc"] >= 0
-        and m["reserves_usdc"] >= m["liabilities_usdc"]
-    ) else 0
+    m["solvent"] = int(held >= liabilities >= 0)
 
     # Stats — only the figures the exposition prints. A value collected and never
     # formatted is work no scrape reads; `test_the_collector_writes_exactly_what_the_formatter_reads`

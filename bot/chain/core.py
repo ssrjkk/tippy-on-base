@@ -15,6 +15,7 @@ import time
 from eth_account.messages import encode_defunct
 from eth_typing import ChecksumAddress
 from web3 import Web3
+from web3.exceptions import TransactionNotFound
 
 from .. import config
 
@@ -225,13 +226,17 @@ def get_latest_base_fee(first=None) -> int:
     raise RuntimeError(f"all RPC providers failed to read base fee: {last_err}")
 
 
-def get_code(address: str, first=None) -> bytes:
-    """Runtime code of an address across providers (failover)."""
+def get_code(address: str, first=None, *, expected_chain_id: int | None = None) -> bytes:
+    """Read runtime code, checking every provider's network when requested."""
     _cb_check()
     last_err = None
     for provider in _active_then_fallbacks(first):
         try:
+            if expected_chain_id and provider.eth.chain_id != expected_chain_id:
+                raise RuntimeError("RPC chain mismatch while checking address code")
             result = provider.eth.get_code(Web3.to_checksum_address(address))
+            if not isinstance(result, bytes):
+                raise ValueError("invalid eth_getCode response")
             _cb_reset()
             return result
         except Exception as e:
@@ -244,23 +249,19 @@ def get_code(address: str, first=None) -> bytes:
 def get_transaction(tx_hash: str, first=None) -> dict | None:
     """Transaction across providers (failover), including pending (unmined) ones.
 
-    None when NO provider knows the tx — it was never broadcast to a node we
-    can see, or was dropped from the mempool (expired gas price, replaced).
-    Unlike get_transaction_receipt this also recognises transactions still in
-    the mempool: the refund sweep needs that, because a missing *receipt* does
-    not mean the tx won't confirm later.
-
-    A None from ONE provider is NOT authoritative — that node may be out of
-    sync or have evicted the tx from its local mempool while another still
-    holds it. All providers are consulted before concluding 'dropped', and any
-    RPC failure makes the result ambiguous (raise), so the refund logic never
-    double-pays a live-but-invisible tx.
+    None means that all configured providers reported the transaction
+    missing at lookup time. A provider failure makes a miss inconclusive.
+    Even unanimous absence does not rule out delayed propagation.
     """
     _cb_check()
     last_err = None
     for provider in _active_then_fallbacks(first):
         try:
             result = provider.eth.get_transaction(tx_hash)
+        except TransactionNotFound:
+            # Web3 converts a JSON-RPC null result into this exception.
+            # Keep looking without masking an earlier provider failure.
+            continue
         except Exception as e:
             last_err = e
             continue
@@ -288,6 +289,10 @@ def get_transaction_receipt(tx_hash: str, first=None) -> dict | None:
     for provider in _active_then_fallbacks(first):
         try:
             result = provider.eth.get_transaction_receipt(tx_hash)
+        except TransactionNotFound:
+            # Web3 converts a JSON-RPC null result into this exception.
+            # Keep looking without masking an earlier provider failure.
+            continue
         except Exception as e:
             last_err = e
             continue

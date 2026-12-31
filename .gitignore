@@ -122,3 +122,4 @@ artifacts/
 
 # Cloudflare Pages/Workers local state (cache, dev certs, persisted D1)
 .wrangler/
+/Tippy-Pages.zip
